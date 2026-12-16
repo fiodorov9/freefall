@@ -5,10 +5,9 @@
 //! Only shared-memory buffers in 32-bit RGB layouts are asked for (no DMA-BUF
 //! modifiers), so the compositor falls back to buffers the CPU can read.
 //!
-//! Never run on real Linux by its author; it needs libpipewire-0.3 and clang
-//! to build, so it is compiled only where those exist (the Linux CI job).
+//! Building this feature requires libpipewire-0.3 and clang.
 
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, mpsc};
 
 use pipewire as pw;
 use pw::properties::properties;
@@ -17,6 +16,7 @@ use pw::spa::param::video::VideoFormat;
 use pw::spa::pod::Pod;
 
 use crate::pixels::PixelFormat;
+use crate::portal::{FIRST_FRAME_TIMEOUT, publish_frame, wait_for_first_frame};
 use crate::portal_dbus::{FrameSource, RawFrame};
 
 type Latest = Arc<Mutex<Option<RawFrame>>>;
@@ -57,12 +57,12 @@ impl PipeWireFrames {
         let fd: std::os::fd::OwnedFd = fd.into();
         let latest: Latest = Arc::new(Mutex::new(None));
         let (stop, stop_rx) = pw::channel::channel::<()>();
-        let (ready_tx, ready_rx) = std::sync::mpsc::channel::<Result<(), String>>();
+        let (ready_tx, ready_rx) = mpsc::channel();
         let shared = latest.clone();
         std::thread::Builder::new()
             .name("freefall-pipewire".into())
             .spawn(move || {
-                let fail = |tx: &std::sync::mpsc::Sender<Result<(), String>>, e: pw::Error| {
+                let fail = |tx: &mpsc::Sender<Result<(), String>>, e: pw::Error| {
                     let _ = tx.send(Err(format!("pipewire: {e}")));
                 };
                 pw::init();
@@ -90,6 +90,7 @@ impl PipeWireFrames {
                     Ok(s) => s,
                     Err(e) => return fail(&ready_tx, e),
                 };
+                let first_frame = ready_tx.clone();
                 let listener = stream
                     .add_local_listener_with_user_data(Negotiated {
                         format: None,
@@ -135,9 +136,7 @@ impl PipeWireFrames {
                             format,
                             data: bytes[offset..end].to_vec(),
                         };
-                        if let Ok(mut l) = shared.lock() {
-                            *l = Some(frame);
-                        }
+                        publish_frame(&shared, frame, &first_frame);
                     })
                     .register();
                 let _listener = match listener {
@@ -218,11 +217,12 @@ impl PipeWireFrames {
                 }
                 let quit = mainloop.clone();
                 let _stop = stop_rx.attach(mainloop.loop_(), move |_| quit.quit());
-                let _ = ready_tx.send(Ok(()));
                 mainloop.run();
             })
             .map_err(|e| format!("pipewire thread: {e}"))?;
-        ready_rx.recv().map_err(|_| "pipewire thread ended".to_string())??;
-        Ok(PipeWireFrames { latest, stop })
+        // Construct before waiting so Drop also stops the loop on timeout.
+        let frames = PipeWireFrames { latest, stop };
+        wait_for_first_frame(&ready_rx, FIRST_FRAME_TIMEOUT)?;
+        Ok(frames)
     }
 }

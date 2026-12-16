@@ -80,6 +80,19 @@ public final class BrainProcess {
         return o.token
     }
 
+    /// The session URL and owner token for the brain this object started:
+    /// the URL names the literal address that brain bound (127.0.0.1, not
+    /// "localhost"), so the name cannot resolve to another listener such
+    /// as one on [::1] that would relay the proof. nil for any other brain.
+    public func ownerConnection(for brainURL: URL) -> (url: URL, token: String)? {
+        guard let token = ownerToken(for: brainURL), let ep = BrainLaunch.localEndpoint(brainURL.absoluteString),
+              var c = URLComponents(url: brainURL, resolvingAgainstBaseURL: false) else { return nil }
+        c.percentEncodedHost = ep.host.contains(":") ? "[\(ep.host)]" : ep.host
+        c.port = ep.port
+        guard let url = c.url else { return nil }
+        return (url, token)
+    }
+
     private func setOwner(_ value: (token: String, host: String, port: Int)?) {
         tokenLock.lock()
         owner = value

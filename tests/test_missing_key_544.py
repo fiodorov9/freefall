@@ -123,7 +123,7 @@ def test_every_no_key_message_starts_the_same_way(monkeypatch):
             return (await _next_error(ws))["message"]
 
     voice = asyncio.run(app_voice())
-    assert voice[:40] == "No key for OpenAI speech to text. Add it"
+    assert voice == "No key for OpenAI speech. See Settings."  # fits the overlay (40)
     with pytest.raises(SystemExit) as exc:
         cfg = Config(stt="openai:gpt-4o-mini-transcribe")
         asyncio.run(_voice_start(SimpleNamespace(voice=True, voice_file=None), cfg, None, None, print))

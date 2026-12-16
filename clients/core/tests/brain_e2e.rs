@@ -143,6 +143,34 @@ fn runner_distinguishes_a_connection_check_from_an_unfinished_request() {
 }
 
 #[test]
+fn a_bare_run_says_it_was_a_connection_check() {
+    // No --text used to print only the session line and exit 0 (#793).
+    let Some(b) = brain() else { return };
+    let args: Vec<String> = ["--fake", "--brain", &b.url].iter().map(|s| s.to_string()).collect();
+    let a = freefall_client_core::runner::parse_args(&args).unwrap();
+    let out = freefall_client_core::runner::run("freefall-test/0.1", &a, fakes::backends(None).0).unwrap();
+    assert!(out.iter().any(|l| l == "no --text: connection check only"), "{out:?}");
+    // The fake app's window was there, so the first frame went out.
+    assert!(!out.iter().any(|l| l == "first capture sent no frame"), "{out:?}");
+}
+
+#[test]
+fn a_refused_first_capture_leaves_a_line() {
+    // Private mode with no window of the bound app: the run used to exit 0
+    // and say nothing (#793).
+    let Some(b) = brain() else { return };
+    let args: Vec<String> = ["--fake", "--brain", &b.url, "--private", "FakeApp"]
+        .iter()
+        .map(|s| s.to_string())
+        .collect();
+    let a = freefall_client_core::runner::parse_args(&args).unwrap();
+    // backends(None): the bound app has no window, so the plan refuses.
+    let out = freefall_client_core::runner::run("freefall-test/0.1", &a, fakes::backends(None).0).unwrap();
+    assert!(out.iter().any(|l| l == "first capture sent no frame"), "{out:?}");
+    assert!(out.iter().any(|l| l == "capture: no frame: NoTargetWindow"), "{out:?}");
+}
+
+#[test]
 fn runner_takes_the_largest_seconds_without_overflowing() {
     // --seconds is a budget, not a deadline added to Instant::now().
     let Some(b) = brain() else { return };

@@ -167,7 +167,8 @@ def build(bridge=None, host="127.0.0.1", port=8766, *, http=False):
 
     @m.tool()
     async def freefall_task_status(id: int) -> dict:
-        """Look up one task by numeric ID, including notes and completion state."""
+        """Look up one task by numeric ID, including notes and completion state. An ID from
+        before the app reconnected is an unknown task, never another one."""
         return await bridge.call("task_status", id=id)
 
     @m.tool()

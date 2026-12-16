@@ -7,10 +7,11 @@ public struct SessionConfig {
     /// Background (acting, pointer untouched) by default; Dry-run on request.
     public var mode: InputMode = .background
     public var driveConsent = false
-    /// The owner token of the brain the app started (BrainProcess), sent in
-    /// session.create so that brain honors the user's Drive consent,
-    /// confirmations and Live provider. nil for any other brain: there the
-    /// brain's own settings decide and this client can only be stricter.
+    /// The owner token of the brain the app started (BrainProcess), proved
+    /// (never sent) in session.create so that brain honors the user's Drive
+    /// consent, confirmations and Live provider, and required back from it
+    /// before anything else leaves the app. nil for any other brain: there
+    /// the brain's own settings decide and this client can only be stricter.
     public var ownerToken: String?
     public var targetApp: String?
     /// `screen` (default): stream the whole display. `app`: Private mode.
@@ -153,6 +154,9 @@ public final class ClientSession {
 
     var queue: [WireCommand] = []
     var inFlight: WireCommand?
+    /// Input this session started and has not finished: a command queued or
+    /// running, or a key or mouse button still held. Stop clears all of it.
+    public var inputUnfinished: Bool { inFlight != nil || !queue.isEmpty || !executor.held.isEmpty }
     let work = DispatchQueue(label: "freefall.exec")
     let axWork = DispatchQueue(label: "freefall.ax")
     public private(set) var live: LiveState?
@@ -164,6 +168,17 @@ public final class ClientSession {
     var seenCmds = SeenCommands()  // each cmd_id runs once per session
     var readingFocus = false
     var stateTimer: Timer?
+    /// The brain answered session.created and, for the brain the app
+    /// started, proved it holds the owner token. Until then nothing leaves
+    /// this client but session.create, and nothing the brain sends runs.
+    var brainVerified = false
+    /// The owner proof the brain must send back (nil: no owner token, any brain).
+    var expectedBrainProof: String?
+    /// Events, frames, audio and state may go to the brain, and its events
+    /// run. With an owner token only once the brain proved it; a brain the
+    /// user chose (no token) as before, though capture still waits for
+    /// session.created.
+    var mayTalk: Bool { brainVerified || config.ownerToken == nil }
 
     /// Speaks `say` lines; nil = silent. Replaceable (tests use a fake).
     public var speaker: SpeechEngine?
@@ -201,6 +216,11 @@ public final class ClientSession {
             return bundle
         }
         executor.targetBrowser = browser
+        // Private Drive types only while the app capture is bound to is in front.
+        executor.boundTarget = { [weak self] in
+            guard let self, self.config.isPrivate else { return nil }
+            return self.capturer?.bound
+        }
         simulation.targetBrowser = browser
         if let s = config.speech { setSpeech(s, key: config.speechKey) }
     }
@@ -242,7 +262,7 @@ public final class ClientSession {
         connection.onOpen = { [weak self] in self?.opened() }
         connection.onEvent = { [weak self] in self?.handle($0) }
         connection.onMedia = { [weak self] m in
-            guard let self, m.kind == .voice, self.speakLive, !self.stopped else { return }
+            guard let self, self.mayTalk, m.kind == .voice, self.speakLive, !self.stopped else { return }
             self.voice.play(m.payload)
         }
         connection.onClose = { [weak self] why in
@@ -273,6 +293,7 @@ public final class ClientSession {
         }
         connection.connect()
         overlay?.model.onStop = { [weak self] in self?.userStop() }
+        overlay?.model.onLog = { [weak self] line in self?.events.log(line) }
         overlay?.model.onConfirm = { [weak self] id, ok in
             self?.send(EventType.confirmReply, ConfirmReply(confirmID: id, approved: ok))
         }
@@ -293,6 +314,9 @@ public final class ClientSession {
         appObservers.removeAll()
         capturing = true  // no more retries
         capturer?.stop()
+        // Electron apps and browsers asked for their accessibility tree go
+        // back as they were: here, not on a capture restart inside the session.
+        if capturer != nil { SecureFieldMask.restoreManualAccessibility() }
         tap?.stop()
         stateTimer?.invalidate()
         blankTimer?.invalidate()
@@ -306,28 +330,81 @@ public final class ClientSession {
         var data = (try? JSONValue.from(create)) ?? [:]
         if case .object(var o) = data {
             o["drive_consent"] = .bool(config.driveConsent)
-            if let token = config.ownerToken { o["owner_token"] = .string(token) }
+            if let token = config.ownerToken {
+                // Prove the token without sending it, and ask the brain to prove it too.
+                let nonce = BrainLaunch.newOwnerToken()
+                o["owner_nonce"] = .string(nonce)
+                o["owner_proof"] = .string(BrainLaunch.ownerProof(token: token, role: .app, nonce: nonce))
+                expectedBrainProof = BrainLaunch.ownerProof(token: token, role: .brain, nonce: nonce)
+            }
             data = .object(o)
         }
         connection.send(Envelope(type: EventType.sessionCreate, ts: clock.now(), data: data))
         events.log("connected to brain, mode \(config.mode.rawValue)")
+        // A listener that never answers session.created gets nothing either;
+        // the session ends instead of waiting forever.
+        DispatchQueue.main.asyncAfter(deadline: .now() + createdTimeout) { [weak self] in
+            guard let self, !self.brainVerified, !self.stopped else { return }
+            self.events.log("no session.created in time; closing")
+            self.events.disconnected(Self.noAnswer)
+            self.close()
+        }
+    }
+
+    /// How long the brain has to answer session.create.
+    var createdTimeout: Double = 10
+    public static let noAnswer = "The brain did not answer in time, so nothing was sent to it."
+
+    /// session.created arrived. The brain the app started must prove it holds
+    /// the owner token first; anything else listening on its port gets no
+    /// frame, no state and no input.
+    func created(_ c: SessionCreated) -> Bool {
+        if let expected = expectedBrainProof {
+            guard let proof = c.owner_proof, BrainLaunch.proofsMatch(proof, expected) else {
+                events.log("brain did not prove it is the one this app started; closing")
+                overlay?.model.showError("Another program answered as the brain")
+                events.disconnected(Self.unverifiedBrain)
+                close()
+                return false
+            }
+        }
+        brainVerified = true
         if config.captureEnabled {
             startCapture()
         } else if config.blankFrames {
             startBlankFrames()
         }
         stateTimer = Timer.scheduledTimer(withTimeInterval: 0.5, repeats: true) { [weak self] _ in self?.publishState() }
+        return true
     }
 
-    func startCapture() {
+    public static let unverifiedBrain = "Another program is answering on the brain's port and could not prove it is the brain Freefall started. Nothing was sent to it."
+
+    /// A capturer for this session. A restart (Private mode retry) continues
+    /// the numbering: the brain refuses a frame whose seq is not above the
+    /// last one it has.
+    func newCapturer() -> ScreenCapturer {
         let c = ScreenCapturer(options: configCapture(), clock: clock) { [weak self] f in
             DispatchQueue.main.async { self?.sendFrame(f) }
         }
+        c.seq = max(c.seq, lastFrameSeq)
+        return c
+    }
+
+    func startCapture() {
+        let c = newCapturer()
         c.onLog = { [weak self] m in DispatchQueue.main.async { self?.events.log(m) } }
+        c.onHold = { [weak self] why, since in
+            DispatchQueue.main.async { self?.heldFrames(why, since: since) }
+        }
         c.onError = { [weak self] e in
             DispatchQueue.main.async {
                 self?.events.log(e)
                 if e.contains("target app exited") { self?.capturing = false }
+                if e == ScreenCapturer.needsAccessibility {
+                    self?.overlay?.model.showError("Allow Accessibility to share the screen")
+                    self?.events.error(ErrorEvent(code: "accessibility", message: e))
+                }
             }
         }
         capturer = c
@@ -403,7 +480,7 @@ public final class ClientSession {
     // MARK: - Outgoing
 
     func send<T: Encodable>(_ type: String, _ payload: T) {
-        guard let data = try? JSONValue.from(payload) else { return }
+        guard mayTalk, let data = try? JSONValue.from(payload) else { return }
         connection.send(Envelope(type: type, session: sessionID, ts: clock.now(), data: data))
     }
 
@@ -420,6 +497,7 @@ public final class ClientSession {
     }
 
     public func sendAudio(_ chunk: Data, seq: UInt32) {
+        guard mayTalk else { return }
         connection.send(media: MediaFrame(kind: .pcm16, ts: clock.now(), seq: seq, payload: chunk))
     }
 
@@ -538,8 +616,12 @@ public final class ClientSession {
     }
 
     func sendFrame(_ f: CapturedFrame) {
-        guard connection.isOpen else { return }
+        guard connection.isOpen, mayTalk else { return }
         lastCaptureFailure = nil
+        lastFrameSeq = max(lastFrameSeq, f.seq)
+        // A frame goes out: whatever held frames before (even a capture that
+        // was restarted while holding) is over.
+        if framesHeld != nil { heldFrames(nil, since: 0) }
         connection.send(media: MediaFrame(kind: .jpeg, ts: f.ts, seq: f.seq, payload: f.jpeg))
         send(EventType.mediaFrameMeta, f.meta)
         history.record(seq: f.seq, ts: f.ts, changedRect: f.changedRect)
@@ -615,10 +697,39 @@ public final class ClientSession {
         return name
     }
 
-    func publishState() {
+    /// The front app's bundle id for client.state, only while a key line
+    /// would go to that same app (`keysPID`: `Executor.targetPID(at: nil)`).
+    /// In Background mode keys go to the app last acted on, which need not be
+    /// in front: a Return for a chat window behind must not borrow the
+    /// exemption of the editor in front. Unknown or over 255 characters: nil.
+    static func reportedBundle(_ bundle: String?, frontPID: pid_t?, keysPID: pid_t?) -> String? {
+        guard let bundle, bundle.count <= 255, let frontPID, let keysPID, frontPID == keysPID else { return nil }
+        return bundle
+    }
+
+    /// Frames held for a while (SecureFieldMask): the brain pauses until they
+    /// flow again, and the user sees why.
+    var framesHeld: (why: SecureFieldMask.Hold, since: Double)?
+    /// The last frame seq sent this session, across capture restarts.
+    var lastFrameSeq: UInt32 = 0
+
+    func heldFrames(_ why: SecureFieldMask.Hold?, since: Double) {
+        framesHeld = why.map { ($0, since) }
+        if let why {
+            events.log("frames held for \(Int(clock.now() - since)) s: \(why.rawValue)")
+            overlay?.model.showError(why.overlayText)
+        } else {
+            events.log("frames flow again")
+        }
+        lastState = nil  // report the change now
+        publishState(force: true)
+    }
+
+    func publishState(force: Bool = false) {
+        guard mayTalk else { return }
         let front = Apps.frontmost
         let p = Displays.pointer
-        guard !busy else { return }
+        guard !busy || force else { return }
         let targetPID = config.targetApp.flatMap { t in capturer?.bound?.pid ?? ScreenCapturer.targetProcess(t)?.processIdentifier }
         let frontName = Self.reportedFrontmost(name: front?.localizedName, pid: front?.processIdentifier,
                                                hasTarget: config.isPrivate, targetPID: targetPID)
@@ -643,9 +754,18 @@ public final class ClientSession {
             }
         }
         let focus = lastFocus
-        let s = ClientState(held: executor.held.names, frontmostApp: frontName, pointerX: p.x.rounded(), pointerY: p.y.rounded(),
+        var s = ClientState(held: executor.held.names, frontmostApp: frontName, pointerX: p.x.rounded(), pointerY: p.y.rounded(),
                             axFocus: focus.map { ($0.role, $0.title) }, focusContext: focus?.context,
                             focusAfterCmd: lastFocusAfter)
+        // Its bundle id under the same rule, and only while keys go to it:
+        // the safety gate lets Return in a text area run only in a short list
+        // of editor apps it names.
+        s.frontmost_bundle = Self.reportedBundle(
+            Self.reportedFrontmost(name: front?.bundleIdentifier, pid: front?.processIdentifier,
+                                   hasTarget: config.isPrivate, targetPID: targetPID),
+            frontPID: front?.processIdentifier, keysPID: executor.targetPID(at: nil))
+        s.frames_held = framesHeld?.why.rawValue
+        s.frames_held_since = framesHeld?.since
         // Only on change, and the pointer only coarsely, to keep traffic low.
         var coarse = s
         coarse.pointer = .init(x: (p.x / 50).rounded() * 50, y: (p.y / 50).rounded() * 50)
@@ -662,9 +782,13 @@ public final class ClientSession {
     // MARK: - Incoming
 
     func handle(_ env: Envelope) {
+        // Before the brain is verified only session.created counts: no
+        // command, AX query or confirmation from it runs.
+        guard mayTalk || env.type == EventType.sessionCreated else { return }
         switch env.type {
         case EventType.sessionCreated:
-            if let c = try? env.payload(SessionCreated.self) {
+            guard !brainVerified else { return }  // one per session
+            if let c = try? env.payload(SessionCreated.self), created(c) {
                 sessionID = c.session
                 seenCmds.reset()  // a new session numbers its commands from 1 again
                 events.connected(c)

@@ -624,8 +624,18 @@ final class AppState: ObservableObject {
             case .started:
                 self.brainNote = nil
                 self.openSession(at: url)
+            case .alreadyRunning where !self.brain.running:
+                // Something this app did not start holds the brain's port: it
+                // could be another user's process or a sandboxed app, so it
+                // gets no session. A brain the user runs
+                // on purpose works with "Start the brain automatically" off.
+                let why = BrainLaunch.foreignListenerNote(url: url.absoluteString)
+                self.brainNote = why
+                self.status = .unreachable(why)
+                self.failPending(why)
+                self.endLiveWithoutSession()
             case .alreadyRunning:
-                self.brainNote = self.brain.running ? nil : self.externalBrainNote
+                self.brainNote = nil
                 self.openSession(at: url)
             case .failed(let why):
                 self.brainNote = why
@@ -700,9 +710,26 @@ final class AppState: ObservableObject {
 
     func openSession(at url: URL) {
         session?.close()
+        session = nil
         var cfg = SessionConfig()
-        cfg.brainURL = url
-        cfg.ownerToken = brain.ownerToken(for: url)  // only the brain this app started
+        if let own = brain.ownerConnection(for: url) {
+            // Only the brain this app started, at the address it bound.
+            cfg.brainURL = own.url
+            cfg.ownerToken = own.token
+        } else if autoStartBrain, BrainLaunch.localEndpoint(url.absoluteString) != nil {
+            // Auto-start on and a local address, but no brain of ours to prove
+            // itself (it exited, or never started): never fall back to a
+            // session without the proof.
+            let why = BrainLaunch.ownBrainMissingNote
+            brainNote = why
+            status = .unreachable(why)
+            failPending(why)
+            endLiveWithoutSession()
+            if reconnectAttempt > 0 { recover(after: why) }
+            return
+        } else {
+            cfg.brainURL = url
+        }
         cfg.mode = effectiveMode
         cfg.driveConsent = driveConsent
         cfg.captureMode = captureMode

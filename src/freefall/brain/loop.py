@@ -42,9 +42,17 @@ from ..commands import (
 from ..decide import base as dq
 from ..decide.base import Decider
 from ..open_links import SCHEME
-from ..providers.base import Message, Provider
+from ..providers.base import Message, Provider, unreadable_reply
 from ..redact import error_text
-from ..safety.gate import AX_FOCUS_FAILED, FOCUS_KEYS, MODIFIER_KEYS, SafetyGate, Verdict, leaves_field_at
+from ..safety.gate import (
+    AX_FOCUS_FAILED,
+    CHORD_MODIFIERS,
+    FOCUS_KEYS,
+    MODIFIER_KEYS,
+    SafetyGate,
+    Verdict,
+    leaves_field_at,
+)
 from ..safety.acting import acting
 from ..safety.killswitch import KillSwitch
 from ..tasks import TaskStore
@@ -111,6 +119,37 @@ def moves_focus(cmd: Command) -> bool:
     return v == "press" and not set(a["keys"]) <= MODIFIER_KEYS
 
 
+def keeps_app(
+    cmd: Command, hit: dict | None, focus: dict | None, held: frozenset[str], clicks_keep_app: bool = False
+) -> bool:
+    """A planned line after which keys surely still go to the same app:
+    typing text, a move or scroll onto a known element of this turn's table
+    (`hit`: the element under its point), a click or `#N` line on a text
+    input when clicks cannot move the keys (`clicks_keep_app`), or a plain
+    key (no Cmd, Control or Option) while the planned focus (`focus`) is a
+    text input. Anything else may send keys elsewhere: open, a click on a
+    button or link or on no known element, a shortcut, a held key or button,
+    and a move or scroll over no known element. In Background mode the Mac
+    client sends keys to the app last pointed at (`Executor.targetPID`), so a
+    scroll over Slack makes that Slack even while Notes stays in front. In
+    Drive with Screen capture a click is system-wide: on a part of the text
+    area another window covers, it lands on that window and brings it
+    forward, and keys follow the app in front."""
+    v, a = cmd.verb, cmd.args
+    if held & CHORD_MODIFIERS:
+        return False
+    if v in ("move", "scroll"):
+        return "x" not in a or isinstance(hit, dict)
+    if v in ("wait", "say", "note", "point", "inspect", "type"):
+        return True
+    if v in ("click", "double", "el_focus", "el_type", "el_press"):
+        el = a.get("element") if v.startswith("el_") else hit
+        return clicks_keep_app and isinstance(el, dict) and el.get("role") in TEXT_ROLES
+    if v == "press":
+        return not set(a["keys"]) & CHORD_MODIFIERS and isinstance(focus, dict) and focus.get("role") in TEXT_ROLES
+    return False
+
+
 def sends_keys(cmd: Command) -> bool:
     """A line whose input goes to the app with keyboard focus: type, press
     (key combos included), `type #N`, `press #N` and holding a key. A release
@@ -164,14 +203,53 @@ class BrainConfig:
     # refused here with feedback, and the rest of that turn is skipped: its
     # typing would land in the target app instead.
     background: bool = False
+    # The longest a run waits while the client holds screen frames (it
+    # cannot hide a password field, or Accessibility is off) before it stops
+    # and names the cause.
+    frames_held_max_s: float = 30.0
+    # Drive in Private mode (one shared app): keys go to that app's pid, so
+    # system shortcuts and screenshot chords would do nothing or, posted to
+    # the system, reach another app or copy the whole screen. Refused here
+    # like Background's, with the rest of that turn.
+    private_drive: bool = False
 
+
+# macOS chords loginwindow handles even when posted to one app's process
+# (verified: control+cmd+q sent to a single pid locks the screen): lock,
+# log out, Force Quit, sleep, restart and shut down. Never sent in Background
+# or Private Drive; the client refuses them in every acting mode too.
+SESSION_COMBOS_MACOS = [
+    {"control", "cmd", "q"},
+    {"cmd", "shift", "q"},
+    {"cmd", "option", "shift", "q"},
+    {"cmd", "option", "escape"},
+    {"cmd", "option", "shift", "escape"},
+]
+
+# Also handled by the system on macOS: the Dock, VoiceOver and the keyboard
+# focus keys (menu bar, Dock, status menus).
+SYSTEM_COMBOS_MACOS = [
+    {"cmd", "option", "d"},
+    {"cmd", "f5"},
+    {"cmd", "option", "f5"},
+    {"control", "f2"},
+    {"control", "f3"},
+    {"control", "f8"},
+]
 
 # Shortcuts the system handles, not the app in front, per platform. Key names
 # are the parsed ones: win and super are `cmd`, alt is `option`, ctrl is
 # `control`. control+space is left out on purpose: in an editor it is the
 # app's own completion shortcut.
 GLOBAL_COMBOS = {
-    "macos": [{"cmd", "space"}, {"cmd", "option", "space"}, {"cmd", "tab"}, {"cmd", "shift", "tab"}],
+    "macos": [
+        {"cmd", "space"},
+        {"cmd", "option", "space"},
+        {"cmd", "tab"},
+        {"cmd", "shift", "tab"},
+        *SESSION_COMBOS_MACOS,
+        *SYSTEM_COMBOS_MACOS,
+    ],
     "windows": [
         {"cmd"},
         {"cmd", "s"},
@@ -192,12 +270,35 @@ GLOBAL_COMBOS = {
 }
 
 
+# macOS screenshot chords: cmd+shift+3/4/5 save or (with control) copy
+# the whole screen or a part of it, outside the shared app.
+SCREENSHOT_COMBOS = [{"cmd", "shift", k} | c for k in ("3", "4", "5") for c in (set(), {"control"})]
+
+
+def chord_keys(keys: list[str]) -> set[str]:
+    """The keys of a chord as compared: right-hand modifiers as left, fn and
+    globe dropped (only control, cmd, option, shift and the main key count)."""
+    out = {k.removeprefix("right") if k.startswith("right") and k != "right" else k for k in keys}
+    return out - {"fn", "globe"}
+
+
+def private_drive_shortcut(cmd: Command, platform: str | None = None) -> bool:
+    """True for a `press` Private Drive refuses: a system-wide shortcut, or
+    on macOS a screenshot chord."""
+    if global_shortcut(cmd, platform):
+        return True
+    if cmd.verb != "press" or resolve_platform(platform) != "macos":
+        return False
+    keys = chord_keys(cmd.args["keys"])
+    return keys in SCREENSHOT_COMBOS
+
+
 def global_shortcut(cmd: Command, platform: str | None = None) -> bool:
     """True for a `press` of a system-wide shortcut on this platform, such as
     cmd+space on macOS or win or alt+tab on Windows."""
     if cmd.verb != "press":
         return False
-    keys = {k.removeprefix("right") if k.startswith("right") and k != "right" else k for k in cmd.args["keys"]}
+    keys = chord_keys(cmd.args["keys"])
     return keys in GLOBAL_COMBOS[resolve_platform(platform)]
 
 
@@ -247,6 +348,7 @@ class FrameSource(Protocol):
     def newest(self) -> Frame | None: ...
     async def wait_first(self, timeout: float = 5) -> Frame | None: ...
     async def wait_change_after(self, t: float, timeout: float, client_t: float | None = None) -> Frame | None: ...
+    async def wait_for(self, predicate, timeout: float, poll: float | None = None) -> Frame | None: ...
 
 
 class CommandSink(Protocol):
@@ -286,8 +388,14 @@ class Brain:
         elements=None,
         app_notes=None,
         front_app: FrontApp | None = None,
+        frames_held: Callable[[], tuple[str, float] | None] | None = None,
     ):
         self.provider = provider
+        # (reason, brain time the hold was reported) while the client holds
+        # screen frames, else None (server/session.py). No turn plans on, and
+        # no done is judged from, a frame that arrived before the hold.
+        self.frames_held = frames_held
+        self._verify_held: str | None = None  # why the last done check was not judged
         # Reads and activates the frontmost app (act/focus.py); the CLI sets
         # it in live mode. None: keyboard lines are never refocused.
         self.front_app = front_app
@@ -321,6 +429,9 @@ class Brain:
         self._focus: dict | None = None  # planned keyboard focus, None = unknown
         self._client_stale = False  # a line planned this turn moves focus: the client's report is old
         self._planned_held: set[str] = set()  # keys held once the planned lines have run
+        # Bundle id of the app in front when the turn began, until a planned
+        # line may bring another forward (`_plan`); None = unknown.
+        self._plan_app: str | None = None
         self._hold_points: dict[int, tuple[int, int] | None] = {}  # id(hold mouse line) -> where it presses
         self._held_at: tuple[int, int] | None = None  # where the held mouse button went down
         self._focus_moved_t = 0.0  # monotonic time the last focus-moving line ran
@@ -370,6 +481,7 @@ class Brain:
         self._hold: asyncio.Event | None = None  # set = the next turn's commands may run
         self._turn_mutated = False
         self._model_failed = False  # the last turn ended because the model call failed
+        self._turn_commands = 0  # command lines of the current turn handed to the dispatcher
         self.last_point = None  # PointResult of the last `point` line
         self._inspected = False  # guide: this turn asked to inspect, so another turn follows
         self._showed = False  # guide: this turn had a line that was not refused
@@ -527,6 +639,12 @@ class Brain:
             and (self._refused_turn or global_shortcut(cmd, self.cfg.platform))
         ):
             return True
+        if (
+            self.cfg.private_drive
+            and not self._releasing
+            and (self._refused_turn or private_drive_shortcut(cmd, self.cfg.platform))
+        ):
+            return True
         return self.cfg.guide and cmd.verb not in GUIDE_VERBS
 
     def _not_run(self, cmd: Command) -> None:
@@ -547,6 +665,23 @@ class Brain:
                 self.confirmed.append(f"{cmd.as_written} (skipped: an earlier line was refused)")
             else:
                 self._refused_turn = True
+                if self.cfg.private_drive:
+                    self.confirmed.append(f"{cmd.as_written} (refused: private mode)")
+                    if resolve_platform(self.cfg.platform) == "macos":
+                        why = (
+                            "in Private mode keys go only to the shared app, so system shortcuts (app search, "
+                            "the app switcher) and screenshots do nothing"
+                        )
+                    else:
+                        why = "in Private mode system shortcuts and screenshots are not sent"
+                    self.feedback.append(
+                        f"{cmd.as_written} refused: {why}. Work inside the shared app. "
+                        "The rest of that turn was skipped."
+                    )
+                    self.print(f"  REFUSED {cmd.raw}: private mode")
+                    self._log("private_refused", line=cmd.raw)
+                    self._finish_timing(timing)
+                    return
                 self.confirmed.append(f"{cmd.as_written} (refused: background mode)")
                 can_open = self.cfg.app_client and resolve_platform(self.cfg.platform) == "macos"
                 how = (
@@ -727,9 +862,14 @@ class Brain:
         - press or hold of Space or Return, and typing a space or line break:
           the focused element (`_focused`).
         held: keys a `hold` line before this one keeps down, so `hold cmd`
-        then `press return` is checked as Cmd+Return."""
+        then `press return` is checked as Cmd+Return.
+        app: the bundle id of the app keys went to when the turn began
+        (`_plan_app`, read by `front_bundle()`), until a line planned before
+        this one may have sent keys elsewhere (`keeps_app`); then None for the
+        rest of the turn."""
         v, a = cmd.verb, cmd.args
         held = frozenset(self._planned_held)
+        app, focus_before = self._plan_app, self._focus
         out: list[dict | None] = []
         focus_key = (v == "press" and bool(set(a["keys"]) & FOCUS_KEYS)) or (v == "hold" and a.get("key") in FOCUS_KEYS)
         if v in ("click", "double") and "x" in a:
@@ -777,7 +917,15 @@ class Brain:
                 self._focus = el if el and el.get("role") in TEXT_ROLES else None
             else:
                 self._focus = None
-        return {"targets": targets, "held": held}
+        if v in ("click", "double"):
+            hit = targets[0] if targets else None
+        elif v in ("move", "scroll") and "x" in a:
+            hit = self._hit(a["x"], a["y"])
+        else:
+            hit = None
+        if not keeps_app(cmd, hit, focus_before, held, self.clicks_keep_app()):
+            self._plan_app = None
+        return {"targets": targets, "held": held, "app": app}
 
     async def _let_go_before_exit(self, why: str) -> None:
         """A run is ending (done, early done, max turns, timeout, an
@@ -1479,6 +1627,31 @@ class Brain:
             timing.extra["app_frame_seq"] = f.seq
 
     # ------------------------------------------------------------------- turn
+    async def _wait_frames(self) -> str | None:
+        """While the client holds screen frames, no turn starts: the newest
+        frame is from before the hold and may be stale. Once frames flow
+        again, wait for one newer than the hold. Returns the reason when the
+        run gives up (frames_held_max_s, or a stop)."""
+        held = self.frames_held() if self.frames_held else None
+        if held is None:
+            return None
+        reason, since = held
+        self.print(f"waiting: the app is holding screen frames ({reason})")
+        self._log("frames_held", reason=reason)
+        deadline = self.clock.now() + self.cfg.frames_held_max_s
+        while (held := self.frames_held()) is not None:
+            reason, since = held
+            if self.clock.now() >= deadline or self.killswitch.stopped:
+                return reason
+            await asyncio.sleep(0.1)
+        # Arrival time, not seq: a capture restart numbers frames from 1 again.
+        # A hold that cleared just before the deadline still gets a fair wait.
+        fresh = await self.ring.wait_for(lambda f: f.t > since, max(2.0, deadline - self.clock.now()))
+        return None if fresh is not None else reason
+
+    def _frames_held_now(self) -> bool:
+        return self.frames_held is not None and self.frames_held() is not None
+
     async def _turn(self, turn: int) -> tuple[int, bool]:
         """Run one planner turn. Returns (#commands, stopped_early)."""
         frames = self.ring.latest(self.cfg.frames_per_turn)
@@ -1492,6 +1665,7 @@ class Brain:
         # their time against the client's reports instead.
         self._client_stale = False
         self._planned_held = set(self.gate.held)
+        self._plan_app = await self.front_bundle()
         table = self.table
         request_t = self.clock.now()
         obs_t = max(frame.t, frame.meta.get("verified_t", frame.t))
@@ -1620,6 +1794,7 @@ class Brain:
                     self._log("rejected", raw=p.raw, reason=p.reason)
                     continue
                 n_cmds += 1
+                self._turn_commands = n_cmds  # a line went to the dispatcher: this turn is never planned again
                 t = ActionTiming(
                     turn=turn,
                     index=n_cmds,
@@ -1933,6 +2108,29 @@ class Brain:
         """The frontmost app's name, when the client reports it (None: unknown)."""
         return None
 
+    def clicks_keep_app(self) -> bool:
+        """A click cannot move where keys go (`keeps_app`). Never here: the
+        CLI's clicks are system-wide and its keys go to the app in front, so a
+        click on a covered part of a window brings the other app forward."""
+        return False
+
+    async def front_bundle(self) -> str | None:
+        """Bundle id of the app keyboard lines go to now, for the gate's
+        editor exemption (EDITOR_APPS); None when unknown. Here the macOS
+        CLI's own reading: the app in front, and the app a refocus would
+        bring back when one is recorded, only when both are the same app."""
+        if self.front_app is None or self.cfg.app_client:
+            return None
+        try:
+            front = await asyncio.to_thread(self.front_app.front_pid)
+            if front is None:
+                return None
+            pids = {front} if self._refocus_target is None else {front, self._refocus_target}
+            bundles = {await asyncio.to_thread(self.front_app.bundle_id, pid) for pid in pids}
+        except Exception:
+            return None
+        return bundles.pop() if len(bundles) == 1 and None not in bundles else None
+
     def notes_app(self) -> str | None:
         """The app whose notes this turn may see (None: no notes)."""
         return self.frontmost_app()
@@ -1951,6 +2149,8 @@ class Brain:
 
     async def _early_done(self) -> float | None:
         """step_done about the whole task on the settled frame."""
+        if self._frames_held_now():
+            return None  # the newest frame may be stale; the turn waits for a fresh one
         frame = self.ring.newest()
         if frame is None:
             return None
@@ -1974,6 +2174,11 @@ class Brain:
             self._log("done_check", ok=False, reason=why)
             self.feedback.append(f"You wrote done, but {why}. Check the screen and continue, or say what went wrong.")
             return 0.0
+        self._verify_held = None
+        if self._frames_held_now() and (why := await self._wait_frames()) is not None:
+            self.print(f"done not judged: the app is holding screen frames ({why})")
+            self._verify_held = why
+            return None
         frame = self.ring.newest()
         if frame is None:
             return None
@@ -2022,11 +2227,15 @@ class Brain:
                 self.tasks.activate(self.note_task_id)
         first = await self.ring.wait_first(timeout=5.0)
         if first is None:
-            return RunResult("error", error="no frames captured (Screen Recording permission?)")
+            return RunResult(
+                "error",
+                error="no frames captured (Screen Recording permission? The Mac app also holds frames while Accessibility is off or a focused password field cannot be hidden)",
+            )
         utterance = self.transcript[-1] if self.transcript else task
         await self.ground_target(utterance, self.ring.newest() or first)
         result = RunResult("max_turns")
         turn = 0
+        reread = False  # this turn was already planned again after an unreadable reply (#1060)
         while turn < self.cfg.max_turns:
             if self.killswitch.stopped:
                 result.status = "stopped"
@@ -2045,6 +2254,10 @@ class Brain:
                     await asyncio.sleep(0.1)
                 self.interrupted.clear()
                 self.feedback.append("The user interrupted; re-check the screen before acting.")
+            if (why := await self._wait_frames()) is not None:
+                result.status, result.error = "error", f"the app stopped sending the screen: {why}"
+                self.print(f"stopped: {result.error}")
+                break
             turn += 1
             early = None
             if (
@@ -2067,6 +2280,7 @@ class Brain:
             self._turn_actions, self._repeat_blocked = [], []
             changes0 = getattr(self.ring, "changes", None)
             self._model_failed = False
+            self._turn_commands = 0
             turn_task = asyncio.create_task(self._turn(turn))
             if early is not None:
                 try:
@@ -2089,10 +2303,31 @@ class Brain:
             try:
                 n, stopped = await turn_task
             except Exception as exc:
+                unreadable = self._model_failed and unreadable_reply(exc)
+                if unreadable and not reread and self._turn_commands == 0 and not self.killswitch.stopped:
+                    # Public #1060: the model server could not read the
+                    # reply (Ollama's Qwen tool-call parser) and nothing of
+                    # this turn ran, so planning it once more is safe. Once
+                    # per turn; a second failure ends the run below.
+                    reread = True
+                    self.print(f"model reply unreadable ({error_text(exc, limit=200)}); planning this turn once more")
+                    self._log("turn_retry", turn=turn, error=error_text(exc, limit=500))
+                    self.feedback.append(
+                        "Your last reply could not be read by the model server. Answer in plain command "
+                        "lines only, one per line, with no XML or tool-call markup."
+                    )
+                    turn -= 1  # the same turn again
+                    continue
                 result.status, result.error = "error", error_text(exc)
+                if unreadable and reread:
+                    result.error = (
+                        "the model server could not read the model's reply twice in a row, so the task "
+                        f"stopped ({error_text(exc, limit=200)}). Try again, or pick another model."
+                    )
                 if self._model_failed:
                     result.failed_model = str(getattr(self.provider, "name", "") or "the model")[:80]
                 break
+            reread = False
             result.commands += n
             if self.killswitch.stopped:  # also when a line stopped it after the stream ended
                 result.status, result.summary = "stopped", self.killswitch.reason or "stopped"
@@ -2138,7 +2373,12 @@ class Brain:
                 if self.cfg.verify_done and not self.cfg.dry_run and p is None:
                     # The action may have succeeded. A missing verdict is no reason to repeat it.
                     result.status, result.summary = "unverified", summary
-                    result.error = "model said done but step_done returned no verdict"
+                    result.error = (
+                        f"model said done but the app held the screen until the deadline ({self._verify_held}), "
+                        "so it was not checked"
+                        if self._verify_held
+                        else "model said done but step_done returned no verdict"
+                    )
                     break
                 if p is not None and p < self.cfg.done_threshold:
                     # Verification already waited for the screen. Count this

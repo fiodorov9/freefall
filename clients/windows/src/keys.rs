@@ -168,24 +168,15 @@ pub fn typed(text: &str) -> Vec<Typed> {
 /// repeated characters in Windows 11 Notepad while SendInput accepted every
 /// record (a classic EDIT control took the same burst exactly). On the
 /// reporter's machine, 1 character per call with a ~15 ms pause was exact in
-/// 30 of 30 runs, 8-character batches in 14 of 30, one batch in 3 of 10.
+/// 30 of 30 runs (and 9 of 9 on `main`), 8-character batches in 14 of 30,
+/// one batch in 3 of 10, and squeezing long lines down to 6 ms corrupted 1
+/// of 3 2,000-character runs (1,993/2,000 chars, edit distance 10). Keep the
+/// full 15 ms pause at every length. The brain refuses a Windows Drive `type`
+/// line over 1,000 characters (`WINDOWS_DRIVE_TYPE_CHARS` in `dispatch.py`), so
+/// a line takes at most about 15 s, inside its 30 s wait for the command.
 pub const TYPE_GAP_MS: u64 = 15;
-/// All the pauses of one typed line together stay within this budget, so a
-/// line of the longest length the brain sends (`MAX_TYPE_CHARS`) ends well
-/// inside the brain's 30 s wait for the command's result: lines over 801
-/// characters get a shorter pause (6 ms at 2,000). Pauses under 15 ms are not
-/// measured in Notepad yet.
-pub const TYPE_BUDGET_MS: u64 = 12_000;
 
-/// The pause between the characters of a line of `chars` characters.
-pub fn type_gap_ms(chars: usize) -> u64 {
-    if chars < 2 {
-        return TYPE_GAP_MS;
-    }
-    (TYPE_BUDGET_MS / (chars as u64 - 1)).clamp(1, TYPE_GAP_MS)
-}
-
-/// Drive mode types one character per SendInput call, with `type_gap_ms`
+/// Drive mode types one character per SendInput call, with [`TYPE_GAP_MS`]
 /// between characters: each `Unicode` event becomes one event per character
 /// with a pause between them, and `drive` sends each run between pauses as
 /// its own call. The flags say which sleeps are those pauses (`drive` checks
@@ -203,10 +194,9 @@ pub fn pace_typing(events: &[PlannedEvent]) -> (Vec<PlannedEvent>, Vec<bool>) {
             continue;
         };
         let text = text.replace("\r\n", "\n");
-        let ms = type_gap_ms(text.chars().count());
         for (i, ch) in text.chars().enumerate() {
             if i > 0 {
-                out.push(PlannedEvent::Sleep { ms });
+                out.push(PlannedEvent::Sleep { ms: TYPE_GAP_MS });
                 gap.push(true);
             }
             out.push(PlannedEvent::Unicode { text: ch.to_string() });
@@ -1034,12 +1024,14 @@ mod tests {
     }
 
     #[test]
-    fn the_longest_line_types_well_inside_the_brain_wait() {
-        // The brain waits 30 s for a command's result. All the pauses of a
-        // line of the longest length it sends stay within the budget.
+    fn long_lines_keep_the_measured_typing_pause() {
+        // Public #939: squeezing long lines down to 6 ms corrupted Windows 11
+        // Notepad (1/3 at 2,000 chars). Every length up to MAX_TYPE_CHARS
+        // keeps the full TYPE_GAP_MS pause. The brain sends Windows Drive at
+        // most 1,000 characters in one line (dispatch.py), ~15 s of pauses.
         use freefall_client_core::lines::MAX_TYPE_CHARS;
-        let total = |n: usize| -> u64 {
-            let (paced, gaps) = pace_typing(&[PlannedEvent::Unicode { text: "a".repeat(n) }]);
+        let pause_list = |text: String| -> Vec<u64> {
+            let (paced, gaps) = pace_typing(&[PlannedEvent::Unicode { text }]);
             paced
                 .iter()
                 .zip(gaps)
@@ -1047,19 +1039,54 @@ mod tests {
                     PlannedEvent::Sleep { ms } if g => Some(*ms),
                     _ => None,
                 })
-                .sum()
+                .collect()
         };
-        assert!(total(MAX_TYPE_CHARS) <= TYPE_BUDGET_MS);
-        const { assert!(TYPE_BUDGET_MS <= 15_000, "half the brain's 30 s wait, at most") };
-        assert_eq!(type_gap_ms(MAX_TYPE_CHARS), 6);
-        // Short lines keep the measured 15 ms; the gap only shrinks, never to 0.
-        assert_eq!(type_gap_ms(2), TYPE_GAP_MS);
-        assert_eq!(type_gap_ms(801), TYPE_GAP_MS);
-        assert_eq!(type_gap_ms(802), 14);
-        assert_eq!(type_gap_ms(1_000_000), 1);
-        for n in [2, 100, 801, 802, 1500, MAX_TYPE_CHARS] {
-            assert!(total(n) <= TYPE_BUDGET_MS, "{n} characters");
+        assert!(pause_list(String::new()).is_empty());
+        assert!(pause_list("a".into()).is_empty());
+        for n in [2, 100, 801, 802, 1000, 1500, MAX_TYPE_CHARS] {
+            let pauses = pause_list("a".repeat(n));
+            assert_eq!(pauses.len(), n - 1, "{n} characters");
+            assert!(
+                pauses.iter().all(|&ms| ms == TYPE_GAP_MS),
+                "{n} characters must keep TYPE_GAP_MS"
+            );
         }
+        // CRLF collapses to one Return, so 1,000 CRLF pairs have 999 pauses.
+        let crlf_pauses = pause_list("\r\n".repeat(1000));
+        assert_eq!(crlf_pauses.len(), 999);
+        assert!(crlf_pauses.iter().all(|&ms| ms == TYPE_GAP_MS));
+        // The longest line the brain sends Windows Drive (1,000 characters)
+        // pauses at most half of the brain's 30 s wait for the command.
+        let max_pauses_ms: u64 = pause_list("a".repeat(1_000)).into_iter().sum();
+        assert_eq!(max_pauses_ms, 999 * TYPE_GAP_MS);
+        assert!(max_pauses_ms <= 15_000);
+        // A stop mid-line still cuts a MAX_TYPE_CHARS line at the next pause.
+        let mut held = Held::default();
+        let sent = std::cell::Cell::new(0usize);
+        let err = drive(
+            &[PlannedEvent::Unicode {
+                text: "a".repeat(MAX_TYPE_CHARS),
+            }],
+            SCREEN,
+            &no_layout,
+            &mut held,
+            &mut |b| {
+                sent.set(sent.get() + 1);
+                b.len()
+            },
+            &mut |_| panic!("typing pauses go through pause"),
+            &mut |ms, _| {
+                assert_eq!(ms, TYPE_GAP_MS);
+                if sent.get() == 5 {
+                    Err("interrupted: user input while typing".into())
+                } else {
+                    Ok(())
+                }
+            },
+        )
+        .unwrap_err();
+        assert_eq!(err, "interrupted: user input while typing");
+        assert_eq!(sent.get(), 5);
     }
 
     #[test]

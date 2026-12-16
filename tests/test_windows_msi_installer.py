@@ -158,8 +158,44 @@ def test_the_build_ships_the_client_and_the_app():
     # The client and the app (freefall-app.exe); cmd.exe runs the launchers.
     assert 'foreach ($Exe in "freefall-windows.exe", "freefall-app.exe")' in SCRIPT
     assert '"clients\\target\\release\\$Exe"' in SCRIPT
-    assert 'foreach ($Launcher in @("freefall.cmd", "freefall-brain.cmd"))' in SCRIPT
+    assert 'foreach ($Launcher in @("freefall.cmd", "freefall-brain.cmd", "bin\\freefall-brain.cmd"))' in SCRIPT
     assert '($Text -replace "`r?`n", "`r`n")' in SCRIPT, "launchers are written with CRLF"
+
+
+def test_freefall_brain_cmd_works_by_name_from_path():
+    """Public #1105: in a new CMD window, `freefall-brain.cmd` was "not
+    recognized". The installer puts only bin\\ on PATH, and the brain launcher
+    sits one folder up. bin\\freefall-brain.cmd runs it, and the install check
+    finds both commands on the new PATH and starts the brain by name."""
+    envs = [e for e in wxs().iter(f"{W}Environment") if e.get("Name") == "PATH"]
+    assert [e.get("Value") for e in envs] == ["[INSTALLFOLDER]bin"], "PATH gets bin\\ and nothing else"
+    # The machine PATH, taken away on uninstall (public #1131).
+    assert envs[0].get("System") == "yes" and envs[0].get("Permanent") == "no"
+    shim = (PKG / "bin" / "freefall-brain.cmd").read_text(encoding="utf-8")
+    assert shim.isascii()
+    code = [ln.strip() for ln in shim.splitlines() if ln.strip() and not ln.strip().lower().startswith("rem")]
+    # The real launcher, one folder up, with every argument (--port and the like).
+    assert code == ["@echo off", '"%~dp0..\\freefall-brain.cmd" %*']
+    brain = (PKG / "freefall-brain.cmd").read_text(encoding="utf-8")
+    assert '"%~dp0brain\\python\\python.exe" -I -B -m' in brain, (
+        "resolves from its own folder, wherever it is called from"
+    )
+    for needle in (
+        '"bin\\freefall-brain.cmd"',
+        '[Environment]::GetEnvironmentVariable("Path", "Machine")',
+        "& where.exe $Name",
+        '@("freefall-brain.cmd", "freefall-windows.exe")',
+        'cmd.exe /d /c "freefall-brain.cmd --help"',
+        "$env:Path = $OldPath",
+        # Public #1131: bin\ is on the machine PATH and gone after uninstall;
+        # by name, from a folder with no launcher, the installed copy answers.
+        "machine PATH is missing $BinDir",
+        "machine PATH still has $BinDir after uninstall",
+        "Push-Location -LiteralPath $env:TEMP",
+        "Pop-Location",
+        "$Want = Join-Path $BinDir $Name",
+    ):
+        assert needle in CHECK, needle
 
 
 def test_the_launcher_starts_the_brain_once_and_runs_tasks_in_dry_run():

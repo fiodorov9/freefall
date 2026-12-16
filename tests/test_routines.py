@@ -385,3 +385,24 @@ def test_coordinate_gestures_record_the_element_without_repeating_pixels(tmp_pat
             ]
 
     asyncio.run(run())
+
+
+HELD = "frame held: focused password field has no bounds"
+
+
+def test_replay_resolves_its_first_step_on_a_frame_from_after_the_hold(tmp_path, monkeypatch):
+    async def run():
+        async with app(tmp_path, monkeypatch) as client:
+            await client.register()
+            state = dict(held=[], frontmost_app=None, pointer={"x": 1, "y": 1})
+            await client.receive("client.state", frames_held=HELD, frames_held_since=1.0, **state)
+            await client.receive("input.text.append", text="run weekly report")
+            await asyncio.sleep(0.3)
+            assert client.commands == []  # not resolved on the frame from before the hold
+            await client.receive("client.state", **state)
+            client.frame(dict(FIELD, n=9), dict(BUTTON, n=7))
+            client.after = lambda c: c.frame(dict(BUTTON, n=8))
+            await asyncio.wait_for(client.session.job, timeout=4)
+            assert client.lines == ['type #9 "Jev"', "press #8"]
+
+    asyncio.run(run())

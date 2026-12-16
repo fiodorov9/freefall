@@ -9,7 +9,7 @@
 > **This fork is the Windows port.** Branch `windows-port` is upstream `main` plus the Windows pull requests not merged yet:
 > [#888](https://github.com/walidboulanouar/freefall/pull/888), [#891](https://github.com/walidboulanouar/freefall/pull/891),
 > [#893](https://github.com/walidboulanouar/freefall/pull/893), [#898](https://github.com/walidboulanouar/freefall/pull/898),
-> [#919](https://github.com/walidboulanouar/freefall/pull/919), [#1106](https://github.com/walidboulanouar/freefall/pull/1106),
+> [#1106](https://github.com/walidboulanouar/freefall/pull/1106),
 > [#1133](https://github.com/walidboulanouar/freefall/pull/1133), [#1144](https://github.com/walidboulanouar/freefall/pull/1144),
 > [#1151](https://github.com/walidboulanouar/freefall/pull/1151), [#1160](https://github.com/walidboulanouar/freefall/pull/1160),
 > [#1209](https://github.com/walidboulanouar/freefall/pull/1209), [#930](https://github.com/walidboulanouar/freefall/pull/930)
@@ -37,6 +37,18 @@ macOS 14 or later on Apple silicon; Intel Macs are not supported ([see below](#i
 
 <p>
   <a href="https://github.com/walidboulanouar/freefall/releases/latest/download/Freefall-macOS.dmg"><img src="https://img.shields.io/badge/Download-Freefall%20for%20macOS-black?style=for-the-badge&logo=apple" alt="Download Freefall for macOS (DMG)"></a>
+</p>
+
+<p align="center">
+  <sub>Special thanks to</sub><br>
+  <a href="https://looot.ai/?utm_source=freefall&utm_medium=readme&utm_campaign=sponsor&utm_content=readme-top">
+    <picture>
+      <source media="(prefers-color-scheme: dark)" srcset="assets/sponsors/looot-banner-dark.png">
+      <source media="(prefers-color-scheme: light)" srcset="assets/sponsors/looot-banner-light.png">
+      <img src="assets/sponsors/looot-banner-light.png" width="640" alt="looot: Give your agent a wallet. 4,500+ APIs to spend it on. Start with $2 free.">
+    </picture>
+  </a><br>
+  <a href="https://github.com/loootai/looot">Star looot on GitHub</a>
 </p>
 
 One line in Terminal (checks the SHA-256 before it installs anything, no sudo):
@@ -428,7 +440,7 @@ circle X Y R        arrow X1 Y1 X2 Y2   highlight X Y W H    clear   (ink on the
 | click, double click, right click | at the pointer when you release the talk shortcut (⌃Space by default) |
 | type hello, type "see you at 5, ok" | `type "..."` (quote text that reads like a task) |
 | open Safari, open the Downloads folder | `open "..."`: Background opens without taking focus, Drive brings it forward, Dry-run only checks the name |
-| open example.com, open github.com/trending | The Mac app adds `https://` to a bare domain and opens it in the default browser. Private mode requires the shared browser. |
+| open example.com, open github.com/trending | The Mac app adds `https://` to a bare domain with a real top-level domain and opens it in the default browser. One spoken full stop is dropped ("Open Amazon.com."); an app name such as "Open Notes." still opens the app. Private mode requires the shared browser. |
 | open mailto:hello@example.com?subject=Hello%20there | Start a draft in the default mail app. Only `subject` and `body` are supported. Private mode refuses mail drafts. |
 | again, a little more | repeats the last scroll (or half of it) within 15 seconds |
 

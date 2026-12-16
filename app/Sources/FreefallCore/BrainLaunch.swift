@@ -1,3 +1,4 @@
+import CryptoKit
 import Foundation
 
 /// Pure logic for starting the local brain from the app: which provider spec,
@@ -109,6 +110,42 @@ public enum BrainLaunch {
     public static func newOwnerToken() -> String {
         var rng = SystemRandomNumberGenerator()  // the system CSPRNG
         return (0..<32).map { _ in String(format: "%02x", UInt8.random(in: 0...255, using: &rng)) }.joined()
+    }
+
+    /// Who signs an owner proof. The two labels keep the app's proof from
+    /// being replayed as the brain's (src/freefall/server/__init__.py).
+    public enum OwnerRole: String, Sendable {
+        case app = "freefall owner app\n"
+        case brain = "freefall owner brain\n"
+    }
+
+    /// hex HMAC-SHA256(token, role + nonce). The token never crosses the
+    /// socket: the app sends a fresh nonce and its proof in session.create,
+    /// and opens nothing to a brain whose session.created lacks the brain's.
+    public static func ownerProof(token: String, role: OwnerRole, nonce: String) -> String {
+        let mac = HMAC<SHA256>.authenticationCode(for: Data((role.rawValue + nonce).utf8),
+                                                  using: SymmetricKey(data: Data(token.utf8)))
+        return mac.map { String(format: "%02x", $0) }.joined()
+    }
+
+    /// What the app says when another program holds the port of the brain it
+    /// would start. That program gets no session.
+    public static func foreignListenerNote(url: String) -> String {
+        let place = localEndpoint(url).map { "port \($0.port)" } ?? "the brain's port"
+        return "Another program is using \(place), so Freefall did not connect to it. Quit that program, "
+            + "or to use a brain you started yourself, turn off Start the brain automatically in Settings > Brain."
+    }
+
+    /// What the app says when auto-start is on but the brain it started is
+    /// not there to prove itself; it opens no session then.
+    public static let ownBrainMissingNote = "The brain Freefall started is not running, so Freefall did not connect. Retry, "
+        + "or to use a brain you started yourself, turn off Start the brain automatically in Settings > Brain."
+
+    /// Constant-time comparison of two proofs.
+    public static func proofsMatch(_ a: String, _ b: String) -> Bool {
+        let x = Array(a.utf8), y = Array(b.utf8)
+        guard x.count == y.count else { return false }
+        return zip(x, y).reduce(UInt8(0)) { $0 | ($1.0 ^ $1.1) } == 0
     }
 
     /// In-memory fingerprint of the keys a brain was started with, so a

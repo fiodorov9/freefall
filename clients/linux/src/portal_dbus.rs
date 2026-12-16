@@ -474,6 +474,22 @@ impl Input for RemoteInput {
 pub fn start_shortcut_monitor(tx: Sender<monitor::Signal>) -> Result<(), String> {
     const GS: &str = "org.freedesktop.portal.GlobalShortcuts";
     let mut p = Portal::connect()?;
+    // An unsandboxed client must name an app id on the bus before it can bind
+    // GlobalShortcuts; GNOME refuses with "An app id is required" (public
+    // #906). Registering must be the connection's first portal call, and it
+    // is best-effort: older portals have no Registry (monitor::bind_error).
+    let app_id = monitor::app_id(std::env::var("FREEFALL_APP_ID").ok());
+    let registered = p
+        .conn
+        .call_method(
+            Some(DESTINATION),
+            OBJECT,
+            Some("org.freedesktop.host.portal.Registry"),
+            "Register",
+            &(app_id.as_str(), Options::new()),
+        )
+        .map(|_| ())
+        .map_err(e);
     let session = p.create_session(GS)?;
     let token = p.token();
     let mut o = Options::new();
@@ -482,15 +498,17 @@ pub fn start_shortcut_monitor(tx: Sender<monitor::Signal>) -> Result<(), String>
     props.insert("description", Value::from("Stop Freefall (everything it is doing)"));
     props.insert("preferred_trigger", Value::from(monitor::STOP_SHORTCUT_TRIGGER));
     let shortcuts = vec![(monitor::STOP_SHORTCUT_ID, props)];
-    let results = p.request(
-        GS,
-        "BindShortcuts",
-        &token,
-        &(ObjectPath::from(&session), shortcuts, "", o),
-    )?;
+    let results = p
+        .request(
+            GS,
+            "BindShortcuts",
+            &token,
+            &(ObjectPath::from(&session), shortcuts, "", o),
+        )
+        .map_err(|err| monitor::bind_error(err, &app_id, &registered))?;
     // Only a shortcut the compositor bound to real keys can stop the agent.
     let bound = results.get("shortcuts").map(|v| parse_shortcuts(v)).unwrap_or_default();
-    monitor::bound_trigger(&bound)?;
+    monitor::bound_trigger(&bound).map_err(|err| monitor::bind_error(err, &app_id, &registered))?;
     let proxy = zbus::blocking::proxy::Builder::<zbus::blocking::Proxy>::new(&p.conn)
         .destination(DESTINATION)
         .map_err(e)?

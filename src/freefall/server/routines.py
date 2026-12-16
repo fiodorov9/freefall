@@ -55,6 +55,12 @@ async def _replay(brain, routine: Routine) -> RunResult | None:
     for index, step in enumerate(routine.steps, 1):
         if session.guard_tripped() or session.stopping or brain.killswitch.stopped or brain.interrupted.is_set():
             return RunResult("stopped")
+        # Frames held by the app: the newest is from before the hold, so no
+        # step resolves on it. Wait for a newer one, or stop and name the cause.
+        if (why := await brain._wait_frames()) is not None:
+            return RunResult("error", error=f"the app stopped sending the screen: {why}")
+        if session.guard_tripped() or session.stopping or brain.killswitch.stopped:
+            return RunResult("stopped")
         frame = brain.ring.newest()
         if not frame or not brain.elements or step.action == "plan":
             return None

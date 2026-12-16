@@ -421,8 +421,14 @@ public struct ClientState: Codable, Equatable, Sendable {
     }
     public var held: [String]
     public var frontmost_app: String?
+    /// The bundle id of the app `frontmost_app` names, under the same rule.
+    public var frontmost_bundle: String? = nil
     public var pointer: Point
     public var ax_focus: Focus?
+    /// While the app holds every frame (a password field it cannot hide,
+    /// or no Accessibility access): the reason, and since when (session clock).
+    public var frames_held: String? = nil
+    public var frames_held_since: Double? = nil
     public init(held: [String], frontmostApp: String?, pointerX: Double, pointerY: Double, axFocus: (role: String, title: String)? = nil,
                 focusContext: String? = nil, focusAfterCmd: String? = nil) {
         self.held = held
@@ -474,6 +480,9 @@ public struct SessionCreated: Codable, Equatable, Sendable {
     public var decider: String?
     /// The brain's speech-to-text runs on this Mac (whisper-local). Absent from older brains.
     public var voice_local: Bool?
+    /// The brain's half of the owner proof (BrainLaunch.ownerProof), only
+    /// to the app that started it. Absent from any other brain.
+    public var owner_proof: String? = nil
 }
 
 public enum AgentLabel: String, Codable, CaseIterable, Sendable {

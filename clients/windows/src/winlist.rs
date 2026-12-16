@@ -62,13 +62,6 @@ pub const FRAME_HOST_CLASS: &str = "ApplicationFrameWindow";
 pub const CORE_WINDOW_CLASS: &str = "Windows.UI.Core.CoreWindow";
 /// The process that draws every Store app frame.
 pub const FRAME_HOST_IMAGE: &str = "ApplicationFrameHost.exe";
-/// The desktop shell's own surfaces: taskbars, and the desktop with its
-/// icons and wallpaper. explorer.exe draws them, often in the same process
-/// as File Explorer windows, and the taskbar is always on top. They are never
-/// an app's window, so `--private explorer` binds a File Explorer window and
-/// no Private frame or element table shows the desktop or the taskbar's list
-/// of other running apps.
-pub const SHELL_CLASSES: [&str; 4] = ["Shell_TrayWnd", "Shell_SecondaryTrayWnd", "Progman", "WorkerW"];
 
 /// The image path names the Store frame host (any folder, any case).
 pub fn is_frame_host_image(image_path: &str) -> bool {
@@ -115,11 +108,10 @@ impl RawWindow {
 
 /// Visible windows (not cloaked, not minimized) with their owning app
 /// instance; windows whose process start time cannot be read are left out
-/// (they can never match a binding), and so are the shell's surfaces
-/// ([`SHELL_CLASSES`]). Order kept: topmost first.
+/// (they can never match a binding). Order kept: topmost first.
 pub fn window_infos(raws: &[RawWindow], start_time: &dyn Fn(u32) -> Option<u64>) -> Vec<(isize, WindowInfo)> {
     raws.iter()
-        .filter(|w| w.visible && !SHELL_CLASSES.contains(&w.class.as_str()))
+        .filter(|w| w.visible)
         .filter_map(|w| {
             let (pid, _) = owner(w);
             let start_time = start_time(pid)?;
@@ -176,30 +168,48 @@ pub fn find_target(
     name: &str,
     image: &dyn Fn(u32) -> Option<String>,
 ) -> Result<TargetBinding, String> {
+    // Windows Terminal holds many tabs, each running its own program, so
+    // binding it could show or type into the wrong tab. Private mode refuses
+    // it outright, whatever windows are on screen (public #919).
+    if exe_matches(name, TERMINAL) {
+        return Err(
+            "Private mode cannot share Windows Terminal: its tabs can hold other programs, so \
+             the agent could see or type into the wrong one. Start the shell in a console window \
+             of its own (for example conhost.exe powershell) and name the shell instead (--private \
+             powershell)"
+                .to_string(),
+        );
+    }
     windows
         .iter()
         .filter(|(_, w)| w.on_screen)
         .find(|(_, w)| image(w.owner.pid).is_some_and(|p| exe_matches(&p, name)))
         .map(|(_, w)| w.owner)
         .ok_or_else(|| {
-            // Windows Terminal draws the windows of cmd, PowerShell and every
-            // other console program, so those programs have none of their own.
+            let missing = format!("no visible window of an app named {name:?}; start it first");
+            // Windows Terminal draws cmd, PowerShell and every other console
+            // program it hosts, so those have no window of their own and
+            // `--private cmd` finds nothing (public #919). Binding Windows
+            // Terminal instead would share every Terminal window and every
+            // tab, other programs' included, so Private mode never does that
+            // and the hint does not suggest it.
             let terminal = windows
                 .iter()
                 .any(|(_, w)| w.on_screen && image(w.owner.pid).is_some_and(|p| exe_matches(&p, TERMINAL)));
             if terminal && !exe_matches(name, TERMINAL) {
+                let stem = name.rsplit(['\\', '/']).next().unwrap_or(name);
                 format!(
-                    "no visible window of an app named {name:?}; start it first. A console program \
-                     (cmd, PowerShell) has no window of its own: Windows Terminal shows it, so use \
-                     --private {TERMINAL}"
+                    "{missing}. If it runs in Windows Terminal, Private mode cannot share it: Windows \
+                     Terminal shows it inside a window whose tabs can hold other programs. Start it in \
+                     a console window of its own (conhost.exe {stem}) and try again"
                 )
             } else {
-                format!("no visible window of an app named {name:?}; start it first")
+                missing
             }
         })
 }
 
-/// The executable that draws console windows on Windows 11.
+/// The executable that hosts console programs on Windows 11 (public #919).
 const TERMINAL: &str = "WindowsTerminal";
 
 #[cfg(test)]
@@ -390,32 +400,34 @@ mod tests {
     }
 
     #[test]
-    fn a_console_program_is_pointed_to_windows_terminal() {
-        // Seen on Windows 11: `--private cmd` and `--private powershell` found
-        // nothing while both ran, because Windows Terminal owns their windows.
+    fn a_console_program_in_windows_terminal_is_never_bound_to_the_terminal() {
+        // public #919, Windows 11: `--private cmd` and `--private powershell`
+        // found nothing while both ran, because Windows Terminal owns their
+        // windows. Private mode must never fall back to the Terminal (it
+        // would share every Terminal window and every tab), and the hint
+        // must not tell the user to bind it either.
         let terminal = TargetBinding { pid: 1, start_time: 5 };
-        let list = vec![(
-            1,
-            WindowInfo {
-                owner: terminal,
-                rect: [0.0, 0.0, 1.0, 1.0],
-                on_screen: true,
-            },
-        )];
+        let w = |on_screen| WindowInfo {
+            owner: terminal,
+            rect: [0.0, 0.0, 1.0, 1.0],
+            on_screen,
+        };
+        let list = vec![(1, w(true)), (2, w(true))];
         let image = |_| Some(r"C:\Program Files\WindowsApps\Terminal\WindowsTerminal.exe".to_string());
-        for name in ["cmd", "powershell.exe"] {
+        for (name, stem) in [
+            ("cmd", "cmd"),
+            ("powershell.exe", "powershell.exe"),
+            (r"C:\x\pwsh", "pwsh"),
+        ] {
             let e = find_target(&list, name, &image).unwrap_err();
-            assert!(e.contains("use --private WindowsTerminal"), "{e}");
+            assert!(e.contains("Private mode cannot share it"), "{e}");
+            assert!(e.contains(&format!("(conhost.exe {stem})")), "{e}");
+            assert!(!e.contains("--private"), "never points at the Terminal: {e}");
         }
-        assert_eq!(find_target(&list, "windowsterminal", &image).unwrap(), terminal);
-        // Without a Windows Terminal window on screen, the usual hint.
-        let hidden = vec![(
-            1,
-            WindowInfo {
-                on_screen: false,
-                ..list[0].1
-            },
-        )];
+        // Naming the Terminal itself is refused (see the test below).
+        assert!(find_target(&list, "windowsterminal", &image).is_err());
+        // No Terminal on screen: the plain message.
+        let hidden = vec![(1, w(false))];
         assert!(
             find_target(&hidden, "cmd", &image)
                 .unwrap_err()
@@ -424,46 +436,49 @@ mod tests {
     }
 
     #[test]
-    fn the_taskbar_and_desktop_never_belong_to_an_app() {
-        // Seen on Windows 11: the shell (pid 10) draws the always-on-top
-        // taskbar and the desktop; File Explorer (pid 20) is below the taskbar.
-        let shell = |class: &str, bounds| RawWindow {
-            class: class.into(),
-            ..raw(1, 10, bounds)
+    fn windows_terminal_itself_is_refused_in_any_case() {
+        // Windows Terminal holds many tabs, so binding it could show or type
+        // into the wrong one: `--private WindowsTerminal` is refused even
+        // when a Terminal window is on screen, and no window is bound.
+        let terminal = TargetBinding { pid: 1, start_time: 5 };
+        let w = WindowInfo {
+            owner: terminal,
+            rect: [0.0, 0.0, 1.0, 1.0],
+            on_screen: true,
         };
-        let explorer = RawWindow {
-            class: "CabinetWClass".into(),
-            ..raw(2, 20, [673, 0, 1798, 634])
-        };
-        let mut raws = vec![
-            shell("Shell_TrayWnd", [0, 0, 48, 1080]),
-            explorer,
-            shell("Shell_SecondaryTrayWnd", [1920, 1040, 3840, 1080]),
-            shell("WorkerW", [0, 0, 1920, 1080]),
-            shell("Progman", [0, 0, 1920, 1080]),
-        ];
-        for (i, w) in raws.iter_mut().enumerate() {
-            w.hwnd = i as isize + 1;
+        let list = vec![(1, w.clone())];
+        let image = |_| Some(r"C:\Program Files\WindowsApps\Terminal\WindowsTerminal.exe".to_string());
+        for name in [
+            "WindowsTerminal",
+            "windowsterminal",
+            "WINDOWSTERMINAL",
+            "WindowsTerminal.exe",
+            "windowsterminal.EXE",
+            r"C:\Program Files\WindowsApps\Terminal\WindowsTerminal.exe",
+        ] {
+            let e = find_target(&list, name, &image).unwrap_err();
+            assert!(e.contains("cannot share Windows Terminal"), "{name}: {e}");
+            assert!(e.contains("console window of its own"), "{name}: {e}");
+            assert!(!e.contains("--private WindowsTerminal"), "{name}: {e}");
         }
-        let list = window_infos(&raws, &|pid| Some(pid as u64));
-        assert_eq!(list.iter().map(|(h, _)| *h).collect::<Vec<_>>(), [2], "{list:?}");
-        let image = |_| Some(r"C:\Windows\explorer.exe".to_string());
-        let target = find_target(&list, "explorer", &image).unwrap();
-        assert_eq!(target.pid, 20, "the File Explorer window, not the taskbar");
-        // Even when File Explorer runs in the shell's own process, only its
-        // own window is captured and read.
-        let same = window_infos(
-            &raws
-                .iter()
-                .map(|w| RawWindow { pid: 10, ..w.clone() })
-                .collect::<Vec<_>>(),
-            &|pid| Some(pid as u64),
+        // Refused with no Terminal on screen too.
+        assert!(
+            find_target(&[], "WindowsTerminal", &image)
+                .unwrap_err()
+                .contains("cannot share Windows Terminal")
         );
-        let shell_binding = TargetBinding {
-            pid: 10,
-            start_time: 10,
+        // The shell's own console window (conhost) is still accepted.
+        let shell = TargetBinding { pid: 2, start_time: 7 };
+        let list = vec![(1, w.clone()), (2, WindowInfo { owner: shell, ..w })];
+        let image = |pid: u32| {
+            Some(if pid == 1 {
+                r"C:\Program Files\WindowsApps\Terminal\WindowsTerminal.exe".to_string()
+            } else {
+                r"C:\Windows\System32\WindowsPowerShell\v1.0\powershell.exe".to_string()
+            })
         };
-        assert_eq!(paint_order(&same, shell_binding), [(2, [673.0, 0.0, 1125.0, 634.0])]);
+        assert_eq!(find_target(&list, "powershell", &image).unwrap(), shell);
+        assert_eq!(find_target(&list, "PowerShell.exe", &image).unwrap(), shell);
     }
 }
 

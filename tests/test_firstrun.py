@@ -9,7 +9,7 @@ from PIL import Image
 
 import pytest
 
-from ws_test_server import APP_OWNER_TOKEN, socket_dir, ws_connection
+from ws_test_server import APP_OWNER_TOKEN, owner_fields, socket_dir, ws_connection
 
 from freefall.cli import (
     app_selection,
@@ -289,7 +289,7 @@ async def _session(cfg, mode):
                 mode=mode,
                 modes=["dry-run", "background", "drive"],
                 drive_consent=True,
-                owner_token=APP_OWNER_TOKEN,
+                **owner_fields(),
             )
             await ws.send(_frame())
             async with asyncio.timeout(5):

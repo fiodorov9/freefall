@@ -67,6 +67,20 @@ class ProviderError(RuntimeError):
         super().__init__(*(redact(a) if isinstance(a, str) else a for a in args))
 
 
+def unreadable_reply(exc: BaseException) -> bool:
+    """The model server ended the stream because it could not parse the
+    model's own reply (public #1060): Ollama runs its Qwen tool-call parser
+    over every reply, even with no tools sent, and a line that looks like
+    `<tool_call>` XML ends the stream with an error event such as "XML syntax
+    error on line 3: unexpected EOF" ("qwen tool call parsing failed" in its
+    log). The request itself was fine, so planning the turn once more can
+    work. Any other provider error is not this."""
+    if not isinstance(exc, ProviderError):
+        return False
+    text = str(exc).lower()
+    return "xml syntax error" in text or "tool call parsing failed" in text
+
+
 @dataclass
 class StreamTiming:
     """Wall-clock marks (time.monotonic seconds) for one streamed request."""

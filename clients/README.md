@@ -59,6 +59,9 @@ freefall-linux [--brain URL] [--text TEXT] [--mode dry-run|background|guide] [--
 Background mode needs a working stop monitor: without one (no XInput2, or a
 stop shortcut the compositor did not bind) only dry-run and guide run.
 Portal calls time out (10 s for a call, 120 s for a dialog answer).
+After the Wayland portal opens the stream, Freefall waits up to 5 seconds
+for the first usable PipeWire frame. If the portal omits the stream size
+or reports an empty size, Freefall uses the frame dimensions.
 
 `--private NAME` matches /proc comm, the executable name, X11 WM_CLASS or the
 AT-SPI application name; two running instances are refused (use `pid:N`).

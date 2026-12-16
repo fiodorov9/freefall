@@ -165,6 +165,13 @@ import Testing
         let token = try #require(b.ownerToken(for: ours))
         #expect(token.count == 64)
         #expect(b.ownerToken(for: try #require(URL(string: "ws://localhost:\(port)/v1/session"))) == token)
+        // The session goes to the literal address the brain bound, never a
+        // name that could resolve to another listener (such as one on [::1]).
+        let named = try #require(URL(string: "ws://localhost:\(port)/v1/session"))
+        let own = try #require(b.ownerConnection(for: named))
+        #expect(own.url.absoluteString == "ws://127.0.0.1:\(port)/v1/session" && own.token == token)
+        let remote = try #require(URL(string: "ws://brain.example.com:\(port)/v1/session"))
+        #expect(b.ownerConnection(for: remote) == nil)
         // Never for a remote brain or another port, never in argv or the log.
         #expect(b.ownerToken(for: try #require(URL(string: "ws://brain.example.com:\(port)/v1/session"))) == nil)
         #expect(b.ownerToken(for: try #require(URL(string: "ws://127.0.0.1:\(port + 1)/v1/session"))) == nil)

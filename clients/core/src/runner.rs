@@ -190,9 +190,20 @@ pub fn run_with_output(
     c.set_user_monitor(hooks.user_events);
     let created = c.start(Duration::from_secs(5))?;
     output(format!("session {} with {}", created.session, created.brain));
-    c.capture_once()?;
+    let sent = c.capture_once()?;
+    for line in log_lines("capture", c.log.drain(..)) {
+        output(line);
+    }
+    if !sent {
+        // A refused first capture (Private-mode plan or guard) used to leave
+        // no trace: the run exited 0 with nothing on screen (#793).
+        output("first capture sent no frame".into());
+    }
     let outcome = match &a.text {
-        None => Ok(()), // a connection check
+        None => {
+            output("no --text: connection check only".into());
+            Ok(())
+        }
         Some(text) => {
             c.send_text(text)?;
             let start = Instant::now();
@@ -219,7 +230,35 @@ pub fn run_with_output(
     if !released.is_empty() {
         output(format!("released: {}", released.join(", ")));
     }
+    // Windows Background input refusals, one hint per command (public #900).
+    for hint in c.refusal_hints() {
+        output(hint);
+    }
+    // The rest of the session log: capture refusals, brain errors,
+    // confirmations and release failures (public #907, #806).
+    for line in log_lines("log", c.log.drain(..)) {
+        output(line);
+    }
     outcome
+}
+
+/// Session log lines for the terminal, each with `prefix`. A run whose
+/// target stays hidden logs the same refusal on every capture, so repeats
+/// in a row print once with a count.
+pub fn log_lines(prefix: &str, log: impl IntoIterator<Item = String>) -> Vec<String> {
+    let mut runs: Vec<(String, usize)> = Vec::new();
+    for line in log {
+        match runs.last_mut() {
+            Some((last, n)) if *last == line => *n += 1,
+            _ => runs.push((line, 1)),
+        }
+    }
+    runs.into_iter()
+        .map(|(line, n)| match n {
+            1 => format!("{prefix}: {line}"),
+            n => format!("{prefix}: {line} (x{n})"),
+        })
+        .collect()
 }
 
 /// Answer the brain until the task ends. `Ok` when it is done or the user
@@ -272,6 +311,27 @@ fn wait_for_task<T: Transport>(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn log_lines_prefix_each_line_and_count_repeats() {
+        // public #907: a hidden Private-mode target logs one refusal per
+        // capture; the exit print says it once with a count.
+        let log = [
+            "no frame: NoTargetWindow",
+            "no frame: NoTargetWindow",
+            "brain error x: y",
+            "no frame: NoTargetWindow",
+        ];
+        assert_eq!(
+            log_lines("log", log.map(String::from)),
+            [
+                "log: no frame: NoTargetWindow (x2)",
+                "log: brain error x: y",
+                "log: no frame: NoTargetWindow",
+            ]
+        );
+        assert!(log_lines("capture", Vec::new()).is_empty());
+    }
 
     fn s(v: &[&str]) -> Vec<String> {
         v.iter().map(|x| x.to_string()).collect()

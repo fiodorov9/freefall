@@ -22,6 +22,7 @@ import httpx
 import pytest
 
 from freefall.audio import write_wav
+from freefall.audio.local_speech import LocalSpeechError
 from freefall.audio.stt import (
     LocalURLError,
     LocalWhisper,
@@ -41,6 +42,8 @@ from freefall.decide import base as dq
 from freefall.platforms import THIS_COMPUTER
 
 SPANISH = "Abre una pestaña nueva."
+# How a connection to a closed loopback port fails: refused, or timed out on Windows.
+CONNECT_FAILS = ("ConnectError", "ConnectTimeout")
 
 
 # ------------------------------------------------------------------ fixtures
@@ -89,8 +92,8 @@ class FakeWhisper:
     """OpenAI-compatible /v1/audio/transcriptions on 127.0.0.1, like
     whisper-server --inference-path /v1/audio/transcriptions."""
 
-    def __init__(self, text=SPANISH, status=200, location=None):
-        self.text, self.status, self.location = text, status, location
+    def __init__(self, text=SPANISH, status=200, location=None, raw=None):
+        self.text, self.status, self.location, self.raw = text, status, location, raw
         self.requests: list[dict] = []
         outer = self
 
@@ -135,7 +138,7 @@ class FakeWhisper:
                     self.send_header("content-length", "0")
                     self.end_headers()
                     return
-                body = json.dumps({"text": outer.text}).encode()
+                body = outer.raw if outer.raw is not None else json.dumps({"text": outer.text}).encode()
                 self.send_response(outer.status)
                 self.send_header("content-type", "application/json")
                 self.send_header("content-length", str(len(body)))
@@ -299,7 +302,7 @@ def test_local_transcription_refuses_redirects(offline, monkeypatch):
     monkeypatch.setenv("FREEFALL_WHISPER_LOCAL_BASE_URL", bounce.url)
     try:
         cfg = Config(stt="whisper-local")
-        with pytest.raises(RuntimeError, match="redirect"):
+        with pytest.raises(LocalSpeechError, match="redirect"):
             asyncio.run(make_stt(cfg.stt, cfg).transcribe(b"\0\0" * 1600, 16000))
         assert len(bounce.posts()) == 1 and target.posts() == []  # never followed
     finally:
@@ -313,8 +316,71 @@ def test_local_transcription_says_what_to_do_when_no_server_runs(offline, monkey
         port = s.getsockname()[1]  # closed again: nothing listens there
     monkeypatch.setenv("FREEFALL_WHISPER_LOCAL_BASE_URL", f"http://127.0.0.1:{port}/v1")
     cfg = Config(stt="whisper-local")
-    with pytest.raises(RuntimeError, match="no local speech-to-text server answers"):
+    with pytest.raises(LocalSpeechError, match="No local Whisper server") as exc:
         asyncio.run(make_stt(cfg.stt, cfg).transcribe(b"\0\0" * 1600, 16000))
+    assert str(exc.value) == "No local Whisper server. See Settings."
+    assert "the README section Voice that stays on your Mac" in exc.value.detail
+    assert "Cannot transcribe" not in exc.value.detail
+
+
+def test_local_whisper_http_error_is_user_facing_and_scrubbed(offline, monkeypatch):
+    fake = FakeWhisper(status=503, text="secret-upstream-detail")
+    monkeypatch.setenv("FREEFALL_WHISPER_LOCAL_BASE_URL", fake.url)
+    try:
+        cfg = Config(stt="whisper-local")
+        with pytest.raises(LocalSpeechError, match="Local Whisper error") as exc:
+            asyncio.run(make_stt(cfg.stt, cfg).transcribe(b"\0\0" * 1600, 16000))
+        assert "secret-upstream-detail" not in str(exc.value)
+        assert "HTTP 503" in str(exc.value)
+    finally:
+        fake.close()
+
+
+def test_no_server_message_names_only_the_loopback_host_and_port(offline, monkeypatch):
+    """The message reaches the app: it names where nothing answered, never the
+    URL's path or query, which could carry a token or a folder name."""
+    with socket.socket() as s:
+        s.bind(("127.0.0.1", 0))
+        port = s.getsockname()[1]  # closed again: nothing listens there
+    url = f"http://127.0.0.1:{port}/someone/v1?token=sk-local-0000"
+    monkeypatch.setenv("FREEFALL_WHISPER_LOCAL_BASE_URL", url)
+    cfg = Config(stt="whisper-local")
+    with pytest.raises(LocalSpeechError) as exc:
+        asyncio.run(make_stt(cfg.stt, cfg).transcribe(b"\0\0" * 1600, 16000))
+    message = str(exc.value) + " " + exc.value.detail
+    # Windows times out on a closed loopback port; macOS and Linux refuse the connection.
+    assert any(f"127.0.0.1:{port} ({e})" in message for e in CONNECT_FAILS)
+    assert "someone" not in message and "sk-local" not in message and "token" not in message
+
+
+def test_redirect_message_does_not_claim_nothing_was_sent(offline, monkeypatch):
+    """The audio reached the loopback server before it redirected; only the
+    redirect is refused."""
+    target = FakeWhisper()
+    bounce = FakeWhisper(status=307, location=target.url + "/audio/transcriptions")
+    monkeypatch.setenv("FREEFALL_WHISPER_LOCAL_BASE_URL", bounce.url)
+    try:
+        cfg = Config(stt="whisper-local")
+        with pytest.raises(LocalSpeechError) as exc:
+            asyncio.run(make_stt(cfg.stt, cfg).transcribe(b"\0\0" * 1600, 16000))
+        assert str(exc.value) == "Local Whisper redirected (HTTP 307)."
+        assert exc.value.detail == "Local Whisper redirected (HTTP 307); not followed."
+        assert len(bounce.posts()) == 1 and target.posts() == []
+    finally:
+        bounce.close()
+        target.close()
+
+
+@pytest.mark.parametrize("raw", [b"not json", b'["a list"]', b'{"text": 7}'])
+def test_unreadable_local_answer_is_a_plain_user_message(offline, monkeypatch, raw):
+    fake = FakeWhisper(raw=raw)
+    monkeypatch.setenv("FREEFALL_WHISPER_LOCAL_BASE_URL", fake.url)
+    try:
+        cfg = Config(stt="whisper-local")
+        with pytest.raises(LocalSpeechError, match="^Local Whisper answer unreadable.$"):
+            asyncio.run(make_stt(cfg.stt, cfg).transcribe(b"\0\0" * 1600, 16000))
+    finally:
+        fake.close()
 
 
 def test_cloud_transcription_gets_the_language_too(monkeypatch):

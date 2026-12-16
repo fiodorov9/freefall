@@ -43,6 +43,7 @@ from .dispatch import DryRunOnly, MissingKey, SessionBrain, WireGate, WireSink, 
 from . import routines
 
 HEADER = struct.Struct(">BdI")
+OVERLAY_CHARS = 40  # the app's overlay label (CompanionNotice.limit)
 ACTION_TIMES_KEPT = 200
 MODES = {"dry-run", "background", "drive", "guide"}
 GUIDE_HISTORY = 6  # earlier question/answer pairs a Guide follow-up sees
@@ -115,6 +116,11 @@ def insert_text(text):
     words = text.split()
     clean = ("".join(ch for ch in w if unicodedata.category(ch) not in ("Cc", "Cf")) for w in words)
     return " ".join(w for w in clean if w)
+
+
+def _fit(*lines: str) -> str:
+    """The first line that fits the app's overlay (OVERLAY_CHARS)."""
+    return next((line for line in lines if len(line) <= OVERLAY_CHARS), lines[-1][:OVERLAY_CHARS])
 
 
 def _transcription_error(spec: str, exc: Exception) -> str:
@@ -208,12 +214,15 @@ def failure_note(result, message: str) -> str:
     return message
 
 
+# How long stop waits for cancelled Live tools to send their "stopped" reply.
+LIVE_TOOL_STOP_WAIT_S = 2.0
+
 # Longest push to talk transcribed (24 kHz PCM16 in the buffer); also DeepSeek's cap.
 MAX_TALK_S = 120
 
 
 class Session:
-    def __init__(self, cfg, ws=None):
+    def __init__(self, cfg, ws=None, task_ids=None):
         self.ws = ws
         self.local = ws is None
         self.cfg = cfg
@@ -221,7 +230,9 @@ class Session:
         self.clock = SessionClock()
         self.ring = FrameRing(cfg.ring_size)
         self._validated_jpeg: tuple[bytes, int, int] | None = None
-        self.tasks = TaskStore()
+        # task_ids: the brain's counter, shared by every session (Hub), so an
+        # id is never reused after a reconnect (public #1039).
+        self.tasks = TaskStore(next_id=task_ids)
         self.mode = "dry-run"
         self.modes = {"dry-run"}
         self.consent = False
@@ -279,6 +290,14 @@ class Session:
         # started the brain (Hub.is_owner, public #958). Only the owner may
         # loosen the brain's own settings; others can only tighten them.
         self.owner = False
+        # (reason, brain time it was reported) while the client holds screen
+        # frames because it cannot hide a password field or has no
+        # Accessibility access (client.state frames_held). Turns and Live
+        # actions wait: the newest frame may be stale.
+        self.frames_held: tuple[str, float] | None = None
+        # The brain's half of the owner proof (Hub.owner_proof), sent back in
+        # session.created so the app knows this is the brain it started.
+        self.owner_proof = None
         # The client's OS from session.create (macos, windows, linux); None
         # until a client names one: the brain's own OS (platforms.py).
         self.platform = None
@@ -434,6 +453,7 @@ class Session:
             # "your voice stays on this Mac" only when its brain reports this.
             voice_local=voice_stays_local(self.cfg),
             **({"routines": True} if "routines" in self.capabilities else {}),
+            **({"owner_proof": self.owner_proof} if self.owner_proof else {}),
         )
         await self.emit("computer.label.updated", label=self.status)
         if self.warming is None and split_spec(self.cfg.provider)[0] in WARM_VENDORS:
@@ -576,33 +596,40 @@ class Session:
             if not self.guard_tripped():
                 await self.start(text, user=True)  # spoken by the user
         except MissingSTTKey as exc:
-            self.last_error = str(exc)
-            await self.emit(
-                "error",
-                code="audio",
-                message=f"No key for {exc.vendor_label} speech to text. Add it in Settings > Models, or pick "
+            await self.audio_error(
+                _fit(
+                    f"No key for {exc.vendor_label} speech. See Settings.",
+                    f"No {exc.vendor_label} speech key. See Settings.",
+                    "No speech key. See Settings.",
+                ),
+                f"No key for {exc.vendor_label} speech to text. Add it in Settings > Models, or pick "
                 "a speech model on this Mac in Settings > Voice. You can still type.",
             )
         except AudioTooLong as exc:
             # DeepSeek takes 120 s at most: say so instead of failing silently.
-            self.last_error = str(exc)
-            await self.emit(
-                "error",
-                code="audio",
-                message=f"That was {math.ceil(exc.seconds)} s of speech; {exc.vendor_label} transcribes at most "
+            await self.audio_error(
+                f"Too long ({math.ceil(exc.seconds)} s). Say it in parts.",
+                f"That was {math.ceil(exc.seconds)} s of speech; {exc.vendor_label} transcribes at most "
                 f"{exc.limit_s:.0f} s at a time. Nothing was sent. Say it in shorter parts, or type it.",
             )
         except LocalSpeechError as exc:
-            self.last_error = str(exc)
-            await self.emit("error", code="audio", message=str(exc))
+            await self.audio_error(_fit(str(exc), "Speech model not ready. See Settings."), exc.detail)
         except MissingKey as exc:
             # Speech was recognized; the model has no key. Same code and words
             # as a typed request, so the app can send the user to Settings.
             self.last_error = str(exc)
             await self.emit("error", code="missing_key", message=str(exc))
         except Exception as exc:
-            self.last_error = f"{type(exc).__name__}: {exc}"[:300]  # local only, for logs and benches
-            await self.emit("error", code="audio", message=failure or _transcription_error(self.cfg.stt, exc))
+            await self.audio_error(
+                failure or _transcription_error(self.cfg.stt, exc), f"{type(exc).__name__}: {exc}"[:300]
+            )
+
+    async def audio_error(self, short: str, detail: str) -> None:
+        """A push-to-talk failure: `short` is the whole line the app's overlay
+        shows (at most OVERLAY_CHARS), `detail` the reason, kept for brain.log."""
+        self.last_error = detail
+        log(f"push to talk: {short} {redact(detail)}" if detail != short else f"push to talk: {short}")
+        await self.emit("error", code="audio", message=short)
 
     async def receive(self, msg):
         if isinstance(msg, bytes):
@@ -636,6 +663,9 @@ class Session:
                             and cap <= ts
                         ):
                             f.meta["captured"] = float(cap)
+                        # The JPEG comes first: until this arrives, _settle
+                        # cannot tell whether the frame says when it was captured.
+                        f.meta["meta_received"] = True
                 # Readers wake on a push; this frame may only match now that
                 # its capture time is known (_settle, ring.shows_after).
                 self.ring.notify()
@@ -643,10 +673,9 @@ class Session:
                 if self.audio_overflow:
                     self.audio_overflow = False
                     self.drop_audio()
-                    await self.emit(
-                        "error",
-                        code="audio",
-                        message=f"That push to talk ran past {MAX_TALK_S} s, the most Freefall transcribes at a "
+                    await self.audio_error(
+                        f"Over {MAX_TALK_S} s. Say it in parts.",
+                        f"That push to talk ran past {MAX_TALK_S} s, the most Freefall transcribes at a "
                         "time. Nothing was sent. Say it in shorter parts, or type it.",
                     )
                     return
@@ -685,7 +714,13 @@ class Session:
                     raise ValueError("invalid held keys")
                 # A report without ax_focus means nothing is focused (or the
                 # client cannot tell): never keep an older focus.
+                # Checked first: a malformed hold rejects the whole report,
+                # never half of it.
+                self.note_frames_held(d.get("frames_held"))
                 self.state.pop("ax_focus", None)
+                # The same for the front app's bundle id: a report without
+                # it (another app in front in Private mode) is unknown.
+                self.state.pop("frontmost_bundle", None)
                 self.state.update(d)
                 self.state_t = time.monotonic()
                 if "drive_consent" in d:
@@ -849,6 +884,7 @@ class Session:
             elements=self.elements if self.target_app and not self.local else None,
             app_notes=AppNotes.in_data_dir(cfg.data_dir) if self.app_notes and getattr(cfg, "data_dir", "") else None,
             telemetry=self.telemetry,
+            frames_held=lambda: self.frames_held,
             config=BrainConfig(
                 dry_run=self.mode == "dry-run",
                 max_turns=cfg.turns_for(self.mode),
@@ -862,6 +898,7 @@ class Session:
                 platform=self.platform,
                 app_client=not self.local,
                 background=self.mode == "background",
+                private_drive=self.mode == "drive" and self.capture_mode == "app" and bool(self.target_app),
                 # Drawing is a client feature: only a client that says it
                 # draws (capability `draw`) gets shapes, cards and ink.
                 draw="draw" in self.capabilities and not self.local,
@@ -982,6 +1019,20 @@ class Session:
             b.recording = Recording(t.title, self.target_app)
         self.job = asyncio.create_task(self.plan(b, t, routine))
         return self.describe(t)
+
+    def note_frames_held(self, reason):
+        """client.state's frames_held: a short reason while the client holds
+        frames, absent once they flow again. Frames that arrived before now
+        (brain time) may be stale."""
+        if reason is None:
+            self.frames_held = None
+            return
+        if not isinstance(reason, str) or not reason or len(reason) > 200 or not reason.isprintable():
+            raise ValueError("invalid frames_held")
+        self.frames_held = (reason, self.frames_held[1] if self.frames_held else self.clock.now())
+
+    def held_message(self):
+        return f"held: the app is not sending the screen ({self.frames_held[0]}); wait until it does"
 
     async def fresh(self):
         if self.fresh_after is not None:
@@ -1119,11 +1170,14 @@ class Session:
         try:
             async with asyncio.timeout(self.cfg.max_seconds):
                 await self.fresh()
+                b = self.brain(decider=decider, model=NoModel())
+                # Frames held by the app: the newest is from before the hold.
+                if (why := await b._wait_frames()) is not None:
+                    raise instant.InstantError(f"Nothing was done: the app stopped sending the screen ({why}).")
                 frame = self.ring.newest() or await self.ring.wait_first()
                 if frame is None:
                     raise instant.InstantError("No screen frame yet: Freefall needs Screen Recording to act.")
                 lines = instant.plan(intent, frame.width, frame.height, self.pointer_px(frame))
-                b = self.brain(decider=decider, model=NoModel())
                 await self.publish_tasks()
                 await b.raw(lines)
             failed = [m for m in b.timings if m.extra.get("error") or m.extra.get("verdict") == "deny"]
@@ -1332,6 +1386,9 @@ class Session:
             self.validate_mode(self.mode)
             if self.live is not None and scripted(self.live.backend.name) and not self.scripted_ok(self.mode):
                 return ["denied: " + DryRunOnly.MESSAGE]
+            if self.frames_held is not None:
+                # The last frame may be stale: nothing acts on it.
+                return [self.held_message()]
             await self.fresh()
             try:
                 return await self.brain().raw(lines)
@@ -1383,12 +1440,13 @@ class Session:
         self.stopping = True
         try:
             cancelled = []
+            tools = []
             self.drop_audio()
             self.audio_overflow = False
             if self.live is not None:
                 # Live act/draw/delegate tools, not the one calling stop (the
                 # Live `task stop` tool runs this and must finish it).
-                cancelled += self.live.cancel_tools()
+                tools = self.live.cancel_tools()
             self.fresh_after = self.clock.now()
             for job in (self.transcription, self.job):
                 if job and not job.done() and job != asyncio.current_task():
@@ -1397,7 +1455,13 @@ class Session:
             # Cancel all before waiting so the planner cannot send another
             # command while the speech recognizer closes, and a Live batch
             # has let go of the turn before the next request is accepted.
-            await asyncio.gather(*cancelled, return_exceptions=True)
+            waits = [asyncio.gather(*cancelled, return_exceptions=True)]
+            if tools:
+                # A cancelled Live tool lets go of the turn first, then sends
+                # its "stopped by the user" reply. A stalled provider socket can
+                # hold that send for tens of seconds: stop waits for it only briefly.
+                waits.append(asyncio.wait(tools, timeout=LIVE_TOOL_STOP_WAIT_S))
+            await asyncio.gather(*waits)
             if self.current:
                 self.stopped.add(self.current)
                 self.tasks.done(self.current)
@@ -1445,6 +1509,9 @@ class Session:
             ).start()
         if self.local and op in ("act", "decide") and not await self.ring.wait_first():
             raise ValueError("no screen frame")
+        if op in ("act", "observe", "decide") and self.frames_held is not None:
+            # MCP: the newest frame may be stale, so nothing is shown, judged or acted on.
+            raise ValueError(self.held_message())
         match op:
             case "observe":
                 if not await self.ring.wait_first():
@@ -1460,7 +1527,12 @@ class Session:
             case "tasks":
                 return [self.describe(t) for t in self.tasks.list()]
             case "task_status":
-                return self.describe(self.tasks.get(args["id"]))
+                t = self.tasks.get(args["id"])
+                if t is None:
+                    # Ids are unique per brain, so this is an id from an
+                    # earlier app session (or none at all): never another task.
+                    raise ValueError("unknown task: not started in this app session")
+                return self.describe(t)
             case "set_mode":
                 self.idle()
                 self.validate_mode(args["mode"])

@@ -47,7 +47,14 @@ NO_RUNTIME = (
 
 
 class LocalSpeechError(RuntimeError):
-    """The local model cannot run. The message is for the user."""
+    """The local model cannot run. The message is for the user.
+
+    `detail`: the whole reason, for brain.log, when the message is the short
+    line push to talk shows (the app's overlay fits 40 characters)."""
+
+    def __init__(self, message: str, detail: str | None = None):
+        super().__init__(message)
+        self.detail = detail or message
 
 
 @dataclass(frozen=True)

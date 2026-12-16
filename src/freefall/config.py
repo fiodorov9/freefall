@@ -429,7 +429,9 @@ def _coerce(current: Any, raw: str, env: str = "") -> Any:
             raise ConfigError(f"{name} must be a finite number, got {raw!r}")
         return value
     if isinstance(current, list):
-        return [p for p in raw.split(",") if p]
+        # "com.one, com.two" is the way people write a list. A leftover space
+        # would be part of the id, so it would never match the real bundle id.
+        return [p.strip() for p in raw.split(",") if p.strip()]
     return raw
 
 

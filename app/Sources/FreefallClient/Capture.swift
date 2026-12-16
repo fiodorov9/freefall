@@ -110,6 +110,7 @@ public final class ScreenCapturer: NSObject, SCStreamOutput, SCStreamDelegate {
     }
 
     public func start() async throws {
+        wireMaskLog()
         var content = try await SCShareableContent.excludingDesktopWindows(false, onScreenWindowsOnly: false)
         // A just-launched app can take a moment to appear in the shareable
         // content. Wait for it; never fall back to the whole display, or the
@@ -340,6 +341,52 @@ public final class ScreenCapturer: NSObject, SCStreamOutput, SCStreamDelegate {
     /// The target process instance this capture is bound to (nil without a target app).
     var bound: ProcessIdentity?
 
+    /// Password fields to black out of every frame (SecureFieldMask): the
+    /// shared app's in Private mode, the whole screen's otherwise. A held
+    /// verdict sends nothing. Replaceable in tests.
+    var secureFields: (SecureFieldMask.Scope) -> SecureFieldMask.Verdict = { SecureFieldMask.shared.verdict($0) }
+    /// The last reason frames were held, so the log says it once per change.
+    var lastHold: SecureFieldMask.Hold?
+    /// When the current hold began (session clock), and whether it was
+    /// reported: after `holdReportAfter` s of holding, `onHold` tells the
+    /// session (reason, since), and again with nil once frames flow.
+    var holdSince: Double?
+    var holdReported: SecureFieldMask.Hold?
+    var holdReportAfter = 2.0
+    public var onHold: ((SecureFieldMask.Hold?, Double) -> Void)?
+    /// The mask's own log lines go to this capturer's log.
+    func wireMaskLog() {
+        SecureFieldMask.shared.onLog = { [weak self] in self?.onLog?($0) }
+    }
+    public static let needsAccessibility = "Freefall needs Accessibility access to hide password fields, so no screen is sent until it is allowed in System Settings > Privacy & Security > Accessibility."
+
+    /// The fields to mask, or nil when this frame is held.
+    func maskFields(_ scope: SecureFieldMask.Scope) -> [CGRect]? {
+        switch secureFields(scope) {
+        case .mask(let fields):
+            if lastHold != nil { onLog?("frames resumed: password fields can be hidden again") }
+            lastHold = nil
+            if holdReported != nil { onHold?(nil, holdSince ?? 0) }
+            holdSince = nil
+            holdReported = nil
+            return fields
+        case .hold(let why):
+            let now = clock.now()
+            let since = holdSince ?? now
+            holdSince = since
+            if now - since >= holdReportAfter, holdReported != why {
+                holdReported = why
+                onHold?(why, since)
+            }
+            if lastHold != why {
+                lastHold = why
+                onLog?(why.rawValue)
+                if why == .noAccess { onError?(Self.needsAccessibility) }
+            }
+            return nil
+        }
+    }
+
     public func stream(_ stream: SCStream, didStopWithError error: Error) {
         onError?("capture stopped: \(error.localizedDescription)")
     }
@@ -389,8 +436,9 @@ public final class ScreenCapturer: NSObject, SCStreamOutput, SCStreamDelegate {
             // Private mode: only while the bound process instance is
             // alive, and only the pixels inside its own window rectangles,
             // whatever the capture filter returned. No window here: send nothing.
-            guard let id = bound, boundAlive(id) else { return }
-            guard let out = Self.maskedJPEG(CIImage(cvPixelBuffer: pb), windows: Self.windowBounds(pid: id.pid),
+            guard let id = bound, boundAlive(id), let fields = maskFields(.app(id.pid)) else { return }
+            let image = Self.redacted(CIImage(cvPixelBuffer: pb), fields: fields, width: width, height: height, area: area)
+            guard let out = Self.maskedJPEG(image, windows: Self.windowBounds(pid: id.pid),
                                             width: width, height: height, area: area, quality: options.jpegQuality, context: ci)
             else { return }
             windows = out.windows
@@ -398,7 +446,9 @@ public final class ScreenCapturer: NSObject, SCStreamOutput, SCStreamDelegate {
             // The process may have exited while encoding: drop the frame.
             guard boundAlive(id) else { return }
         } else {
-            jpeg = Self.jpeg(pb, quality: options.jpegQuality, context: ci)
+            guard let fields = maskFields(.screen(front: Apps.frontmost?.processIdentifier)) else { return }
+            let image = Self.redacted(CIImage(cvPixelBuffer: pb), fields: fields, width: width, height: height, area: area)
+            jpeg = Self.jpeg(image, quality: options.jpegQuality, context: ci)
         }
         guard let jpeg, !stopped else { return }
         send(jpeg, width: width, height: height, changed: changed, area: area, windows: windows, captured: captured)
@@ -436,6 +486,22 @@ public final class ScreenCapturer: NSObject, SCStreamOutput, SCStreamDelegate {
             return nil
         }
         return (data, rects.count)
+    }
+
+    /// Black out `fields` (Quartz global points) in a frame showing `area`,
+    /// rounded outward with a 2 px margin; fields off this frame are ignored.
+    static func redacted(_ img: CIImage, fields: [CGRect], width: Int, height: Int, area: DisplayGeometry) -> CIImage {
+        guard !fields.isEmpty, area.widthPt > 0, area.heightPt > 0 else { return img }
+        let sx = Double(width) / area.widthPt, sy = Double(height) / area.heightPt
+        var out = img
+        for f in fields where [f.origin.x, f.origin.y, f.size.width, f.size.height].allSatisfy(\.isFinite) && f.size.width > 0 && f.size.height > 0 {
+            let top = (Double(f.minY) - area.y) * sy
+            let px = CGRect(x: (Double(f.minX) - area.x) * sx, y: Double(height) - top - Double(f.height) * sy,
+                            width: Double(f.width) * sx, height: Double(f.height) * sy)  // CI is bottom-left
+            let r = px.insetBy(dx: -2, dy: -2).integral.intersection(img.extent)
+            if !r.isNull && !r.isEmpty { out = CIImage(color: .black).cropped(to: r).composited(over: out) }
+        }
+        return out
     }
 
     /// Black frame with only `rects` (frame pixels, top-left origin) copied in.

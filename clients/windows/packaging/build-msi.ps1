@@ -229,12 +229,13 @@ if ($LASTEXITCODE -ne 0) { throw "the bundled brain does not import" }
 # What mcp needs of the pruned pywin32 (Job Objects for stdio child processes).
 & $Python -I -B -c "import pywintypes, win32api, win32con, win32job, mcp.os.win32.utilities; print('pywin32 ok')"
 if ($LASTEXITCODE -ne 0) { throw "pywin32 as pruned does not import" }
-# The two launchers: freefall.cmd (the Start menu entry) starts the brain
-# through freefall-brain.cmd and asks for tasks. cmd.exe runs them, so no new
-# program ships. Written with CRLF line ends: cmd can miss a `goto` label in a
-# file with LF only, whatever the checkout's line ends are.
+# The launchers: freefall.cmd (the Start menu entry) starts the brain through
+# freefall-brain.cmd and asks for tasks; bin\freefall-brain.cmd runs that one
+# from PATH, which holds only bin\ (public #1105). cmd.exe runs them, so no
+# new program ships. Written with CRLF line ends: cmd can miss a `goto` label
+# in a file with LF only, whatever the checkout's line ends are.
 function Test-Ascii([string] $Text) { -not @($Text.ToCharArray() | Where-Object { [int] $_ -gt 127 }) }
-foreach ($Launcher in @("freefall.cmd", "freefall-brain.cmd")) {
+foreach ($Launcher in @("freefall.cmd", "freefall-brain.cmd", "bin\freefall-brain.cmd")) {
   $Text = [IO.File]::ReadAllText((Join-Path $Here $Launcher))
   if (-not (Test-Ascii $Text)) { throw "$Launcher must be ASCII" }
   [IO.File]::WriteAllText((Join-Path $Stage $Launcher), ($Text -replace "`r?`n", "`r`n"), [Text.Encoding]::ASCII)

@@ -55,7 +55,7 @@ def test_every_text_gets_the_same_deny_verdicts():
         text, flags = case[0], case[1]
         n = g.normalize_for_deny(text)
         want_n = case[2] if len(case) > 2 else text
-        got = int(bool(g.DENY_TEXT.search(n))) | int(bool(g.WINDOWS_DENY_TEXT.search(text))) << 1
+        got = int(bool(g.DENY_TEXT.search(n))) | int(g.windows_deny(text)) << 1
         if n != want_n or got != flags:
             bad.append((text, flags, got))
     assert not bad, f"{len(bad)} texts changed verdict; {REGENERATE}: {bad[:5]}"
@@ -168,7 +168,7 @@ def test_code_point_sweeps_are_unchanged():
         want = s["deny"]
         for i, cp in checked:
             t = s["template"].replace("{}", chr(cp))
-            hit = g.WINDOWS_DENY_TEXT.search(t) if s["windows"] else g.DENY_TEXT.search(g.normalize_for_deny(t))
+            hit = g.windows_deny(t) if s["windows"] else g.DENY_TEXT.search(g.normalize_for_deny(t))
             assert bool(hit) == bool(int(want[i // 4], 16) >> (i % 4) & 1), (s["template"], hex(cp))
 
 
@@ -178,5 +178,5 @@ def test_probes_and_fuzz_get_the_same_verdicts():
     for case in f["probes"] + f["fuzz"]["cases"]:
         text, flags = case[0], case[1]
         n = g.normalize_for_deny(text)
-        got = int(bool(g.DENY_TEXT.search(n))) | int(bool(g.WINDOWS_DENY_TEXT.search(text))) << 1
+        got = int(bool(g.DENY_TEXT.search(n))) | int(g.windows_deny(text)) << 1
         assert (n, got) == (case[2] if len(case) > 2 else text, flags), text
