@@ -75,7 +75,8 @@ menu-bar popover:
 - **Guide ink.** `circle`, `arrow`, `highlight` and `clear` are drawn on a
   click-through layer over all monitors, until `clear`, the next ask or Stop.
 - **Install.** The MSI puts `freefall-app.exe` next to `freefall-windows.exe`
-  in `bin\` and adds a Freefall shortcut to the Start menu.
+  in `bin\` and adds it to the Start menu as "Freefall App", next to
+  "Freefall" (the launcher).
 
 Freefall's own windows (the window, the confirmation, the companion and the
 ink) are excluded from screen capture (`WDA_EXCLUDEFROMCAPTURE`), so the
