@@ -18,6 +18,12 @@ make build-clients      # release binaries
 The Windows client's real backends, its fixture app, end-to-end test and MSI
 packaging: `windows/README.md`.
 
+In Guide mode, Windows and Linux show plain v1 drawing instructions
+(`circle`, `arrow`, `highlight` and `clear`) as text in the terminal. Coordinates
+are pixels in the captured frame. For example, `circle 40 18 12` prints
+`guide (frame pixels, no overlay): circle at (40, 18), radius 12`.
+No overlay is drawn and no input is posted.
+
 Every test runs on any OS: the OS seams (`core/src/backend.rs`: capture,
 accessibility, input, process identity) have fakes (`core/src/fakes.rs`) that
 never capture the real screen or touch the real pointer or keyboard. The

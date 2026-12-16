@@ -84,7 +84,7 @@ fn intersect(a: [f64; 4], b: [f64; 4]) -> Option<[f64; 4]> {
 /// Windows lists windows topmost first. For the first visible window of
 /// this app instance, pick the display showing the largest part of it.
 /// On equal areas keep the earlier display (primary first).
-pub(crate) fn private_display(binding: TargetBinding, displays: &[DisplayInfo], windows: &[WindowInfo]) -> Option<u32> {
+pub fn private_display(binding: TargetBinding, displays: &[DisplayInfo], windows: &[WindowInfo]) -> Option<u32> {
     for window in windows.iter().filter(|w| w.owner == binding && w.on_screen) {
         let mut best = None;
         let mut area = 0.0;

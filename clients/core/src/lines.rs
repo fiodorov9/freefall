@@ -19,7 +19,8 @@
 //! marker, erase, clear, answer; `x-draw` in protocol/freefall-protocol.v1.json
 //! and docs/draw.md) is not implemented on Windows and Linux yet. These clients
 //! do not send the `draw` capability, so the brain sends them only `point` and
-//! the v1 ink lines; an overlay per display, the checks and `draw.event` come later.
+//! the v1 ink lines. Show the latter as text in the terminal without
+//! claiming to have drawn anything. An overlay and `draw.event` come later.
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Button {
@@ -86,6 +87,10 @@ pub enum Line {
     Open {
         target: String,
     },
+    /// Plain v1 ink, even on a client without the draw capability.
+    Ink {
+        hint: String,
+    },
     /// say, done, note, task, inspect, point: nothing is posted.
     NoInput {
         verb: String,
@@ -114,7 +119,7 @@ impl Line {
         }
     }
     pub fn posts_input(&self) -> bool {
-        !matches!(self, Line::NoInput { .. } | Line::Wait { .. })
+        !matches!(self, Line::NoInput { .. } | Line::Wait { .. } | Line::Ink { .. })
     }
 }
 
@@ -141,6 +146,26 @@ fn int(tok: Option<&str>) -> Result<i64, String> {
         return Err("number out of range".into());
     }
     Ok(v.round_ties_even() as i64)
+}
+
+/// Only the four v1 forms in x-draw. Use the parsed numbers, never model
+/// text, for terminal output. Labels, options and element references need draw.
+fn ink(verb: &str, rest: &str) -> Result<Line, String> {
+    let nums = tokens(rest)
+        .take(5)
+        .map(|s| int(Some(s)))
+        .collect::<Result<Vec<_>, _>>()?;
+    if nums.iter().any(|n| *n < 0) {
+        return Err("negative ink coordinate".into());
+    }
+    let hint = match (verb, nums.as_slice()) {
+        ("circle", [x, y, r]) if *r > 0 => format!("circle at ({x}, {y}), radius {r}"),
+        ("arrow", [x, y, u, v]) if (x, y) != (u, v) => format!("arrow from ({x}, {y}) to ({u}, {v})"),
+        ("highlight", [x, y, w, h]) if *w > 0 && *h > 0 => format!("highlight at ({x}, {y}), size {w} x {h}"),
+        ("clear", []) if rest.is_empty() => "clear".into(),
+        _ => return Err(format!("invalid v1 {verb}")),
+    };
+    Ok(Line::Ink { hint })
 }
 
 /// `#N` and what follows it.
@@ -335,6 +360,7 @@ pub fn parse(line: &str) -> Result<Line, String> {
             }
             Line::Open { target }
         }
+        "circle" | "arrow" | "highlight" | "clear" => return ink(verb, rest),
         "inspect" | "say" | "done" | "note" | "task" | "point" => Line::NoInput { verb: verb.into() },
         "" => return Err("empty line".into()),
         other => return Err(format!("unknown verb {other}")),
@@ -461,6 +487,28 @@ mod tests {
             (r#"type "a" b"#, r#""a" b"#),
         ] {
             assert_eq!(parse(line).unwrap(), Line::Type { text: text.into() }, "{line}");
+        }
+    }
+
+    #[test]
+    fn only_plain_v1_ink_is_supported() {
+        for line in [
+            "circle 40 18",
+            "circle 40 18 0",
+            "circle -1 0 2",
+            "circle #1",
+            "circle 1 2 3 red",
+            "circle 1 2 3 \"click\"",
+            "arrow 1 2 1 2",
+            "arrow 1 2 3 4 keep",
+            "highlight 4 10 0 16",
+            "highlight 4 10 12 -2",
+            "clear now",
+            "box 4 10 80 16",
+            "erase @id",
+            "circle 2 3 4\npress return",
+        ] {
+            assert!(parse(line).is_err(), "{line}");
         }
     }
 

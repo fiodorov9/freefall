@@ -21,6 +21,7 @@ def test_msi_uses_literal_checkout_paths(tmp_path, checkout):
     exe = root / "clients/target/release/freefall-windows.exe"
     exe.parent.mkdir(parents=True)
     exe.write_bytes(b"fixture")
+    exe.with_name("freefall-app.exe").write_bytes(b"fixture")
     stage = script.parent / "out/stage"
     stage.mkdir(parents=True)
     stale = stage / "stale.txt"

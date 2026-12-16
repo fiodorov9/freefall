@@ -20,6 +20,7 @@
 //! The `win` module only calls the Windows APIs and is compiled on Windows
 //! (checked from a Mac with `make check-windows`).
 
+pub mod app;
 pub mod background;
 pub mod frame;
 pub mod hooks;
