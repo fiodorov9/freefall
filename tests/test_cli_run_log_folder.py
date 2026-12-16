@@ -2,16 +2,15 @@
 
 import pytest
 
+from freefall import config
 from freefall.cli import main
 
 
 @pytest.fixture(autouse=True)
 def no_user_config(tmp_path, monkeypatch):
-    # No config file of the person running the tests is read.
-    home = tmp_path / "home"
-    home.mkdir()
-    monkeypatch.setenv("HOME", str(home))
-    monkeypatch.setenv("USERPROFILE", str(home))
+    # No config file of the person running the tests is read (CONFIG_PATHS
+    # is built from the home folder at import).
+    monkeypatch.setattr(config, "CONFIG_PATHS", [tmp_path / "absent.toml"])
     monkeypatch.delenv("FREEFALL_RUNS_DIR", raising=False)
     monkeypatch.chdir(tmp_path)
 
