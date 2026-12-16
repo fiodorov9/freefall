@@ -360,19 +360,35 @@ final class AppState: ObservableObject {
     var pendingText: [PendingText] = []
     var forcedMode: InputMode?
     var session: ClientSession?
-    let mic = MicStreamer()
+    let mic: any MicrophoneStreaming
     var audioSeq: UInt32 = 0
+    /// Monotonic clock for the microphone arrival watchdog; replaced in tests.
+    var audioClock: () -> TimeInterval = { ProcessInfo.processInfo.systemUptime }
+    /// Runs repeated audio arrival checks while capture is active; returns a
+    /// cancel function. Replaced in tests so no timer runs.
+    var startAudioWatch: (@escaping () -> Void) -> () -> Void = { tick in
+        let timer = Timer.scheduledTimer(withTimeInterval: 0.25, repeats: true) { _ in tick() }
+        return { timer.invalidate() }
+    }
+    private var audioWatch = MicrophoneAudioWatch()
+    private let audioWatchLock = NSLock()
+    private var stopAudioWatch: (() -> Void)?
+    private var audioGeneration = 0
+    private var audioWarningShowing = false
+    static let noAudioWarning = "No microphone audio"
     var confirmStarted: [String: Date] = [:]
     /// The brain session task and command ids belong to (set on connect).
     var brainSession: String?
 
     /// `store`: where settings persist (default: `AppState.store`, read once here).
     init(store: UserDefaults = AppState.store, memory: MemoryStore = MemoryStore(),
-         loginItem: LaunchAtLogin = LaunchAtLogin(), microphones: AudioInputListing = CoreAudioInputs()) {
+         loginItem: LaunchAtLogin = LaunchAtLogin(), microphones: AudioInputListing = CoreAudioInputs(),
+         mic: any MicrophoneStreaming = MicStreamer()) {
         self.defaults = store
         self.memory = memory
         self.loginItem = loginItem
         self.microphones = microphones
+        self.mic = mic
         let d = store
         // Not ⌃Space on a Mac where macOS switches the input source on it: the
         // default, and a saved ⌃Space once (the popover says so). Sample and
@@ -808,6 +824,9 @@ final class AppState: ObservableObject {
             self?.showAnswer(text)
         }
         s.events.label = { [weak self] l in self?.label = BuddyState(label: l.label) }
+        // The companion shows the brain's resting Listening only while the
+        // mic is open; the stall stop (`checkMicrophoneAudio`) closes it too.
+        s.microphoneOpen = { [weak self] in self.map { $0.listening || $0.live } ?? false }
         s.events.task = { [weak self] t in self?.taskUpdated(t) }
         s.events.commandDone = { [weak self] c, out in
             if c.line.hasPrefix("type ") { self?.insertFinished(ok: out.ok, dryRun: c.mode == InputMode.dryRun.rawValue) }
@@ -901,6 +920,114 @@ final class AppState: ObservableObject {
         session?.userStop()
     }
 
+    // MARK: - Microphone audio arrival
+
+    /// Starts the watchdog for one capture run and wires the mic callbacks to
+    /// that run's generation, so a late callback from an earlier run is ignored.
+    private func beginAudioCapture(requiresLive: Bool) {
+        audioWarningShowing = false
+        audioWatchLock.lock()
+        audioGeneration &+= 1
+        let gen = audioGeneration
+        audioWatch.start(now: audioClock())
+        audioWatchLock.unlock()
+        mic.onLevel = { [weak self] lv in
+            DispatchQueue.main.async {
+                guard let self, self.audioGeneration == gen else { return }
+                self.overlay.model.setMicLevel(lv)
+            }
+        }
+        mic.onChunk = { [weak self] c in
+            guard let self else { return }
+            self.audioWatchLock.lock()
+            let current = self.audioGeneration
+            self.audioWatchLock.unlock()
+            guard current == gen else { return }
+            if requiresLive && !self.live { return }
+            self.audioSeq &+= 1
+            self.session?.sendAudio(c, seq: self.audioSeq)
+            self.noteAudio(gen, at: self.audioClock())
+        }
+        stopAudioWatch?()
+        stopAudioWatch = startAudioWatch { [weak self] in self?.checkMicrophoneAudio() }
+    }
+
+    private func endAudioCapture() {
+        stopAudioWatch?()
+        stopAudioWatch = nil
+        audioWarningShowing = false
+        audioWatchLock.lock()
+        audioGeneration &+= 1
+        audioWatch.stop()
+        audioWatchLock.unlock()
+    }
+
+    private func noteAudio(_ gen: Int, at t: TimeInterval) {
+        audioWatchLock.lock()
+        let recovered = gen == audioGeneration ? audioWatch.pcm(now: t) : false
+        audioWatchLock.unlock()
+        guard recovered else { return }
+        if Thread.isMainThread {
+            clearAudioWarning()
+        } else {
+            DispatchQueue.main.async { [weak self] in self?.clearAudioWarning() }
+        }
+    }
+
+    /// The pill may show the warning, or Idle once the overlay's 4 s error
+    /// reset ran, or Listening: in any of these the mic is the news.
+    /// Never over a pending confirmation (leaving Waiting answers it no) or
+    /// the agent's own Thinking or Working.
+    private var pillShowsMicState: Bool {
+        let m = overlay.model
+        return m.state == .idle || m.state == .listening || (m.state == .error && m.labelText == Self.noAudioWarning)
+    }
+
+    private func clearAudioWarning() {
+        guard audioWarningShowing else { return }
+        audioWarningShowing = false
+        if listening || live, pillShowsMicState {
+            overlay.model.set(state: .listening)
+        }
+    }
+
+    /// No PCM for this long (the warning came at `MicrophoneAudioWatch`'s
+    /// 2 s, then 10 s more): the capture is stopped, with a clear message.
+    static let micStopAfter: TimeInterval = MicrophoneAudioWatch.defaultTimeout + 10
+    static let liveMicStopped = "Microphone stopped: Live is off"
+    static let talkMicStopped = "Microphone stopped: no sound"
+
+    /// Called while capture is active: warns once no PCM arrived for the
+    /// watchdog's timeout, keeps the warning on the pill while the stall goes
+    /// on (the overlay clears errors after 4 s), and after `micStopAfter`
+    /// without PCM stops: Live ends, push to talk stops listening. Quiet
+    /// audio still delivers PCM, so it stays healthy.
+    func checkMicrophoneAudio() {
+        guard listening || live else { return }
+        let now = audioClock()
+        audioWatchLock.lock()
+        let stalled = audioWatch.check(now: now)
+        let stalledFor = audioWatch.stalledFor(now: now)
+        audioWatchLock.unlock()
+        if let stalledFor, stalledFor >= Self.micStopAfter {
+            if live {
+                endLive(notify: true)
+                overlay.model.showError(Self.liveMicStopped)
+            } else {
+                stopListening()
+                overlay.model.showError(Self.talkMicStopped)
+            }
+            return
+        }
+        // The first warning too waits for a free pill: over Waiting it would
+        // answer the pending confirmation no. Once the pill is free, the next
+        // check shows it (audioWarningShowing is set either way).
+        if stalled { audioWarningShowing = true }
+        if audioWarningShowing, stalledFor != nil, pillShowsMicState, overlay.model.labelText != Self.noAudioWarning {
+            overlay.model.showError(Self.noAudioWarning)
+        }
+    }
+
     // MARK: - Live
 
     /// Live on: the mic streams continuously to the live model, which watches
@@ -924,14 +1051,10 @@ final class AppState: ObservableObject {
             return
         }
         if listening { stopListening() }
-        mic.onLevel = { [weak self] lv in DispatchQueue.main.async { self?.overlay.model.setMicLevel(lv) } }
-        mic.onChunk = { [weak self] c in
-            guard let self, self.live else { return }
-            self.audioSeq &+= 1
-            self.session?.sendAudio(c, seq: self.audioSeq)
-        }
         mic.deviceID = chosenMicrophone
+        beginAudioCapture(requiresLive: true)
         do { try mic.start() } catch {
+            endAudioCapture()
             overlay.model.showError("Microphone unavailable")
             return
         }
@@ -946,6 +1069,7 @@ final class AppState: ObservableObject {
         live = false
         liveDetail = nil
         mic.stop()
+        endAudioCapture()
         if notify { session?.stopLive() }
         overlay.model.setMicLevel(0)
         overlay.model.set(state: .idle)
@@ -958,18 +1082,14 @@ final class AppState: ObservableObject {
         guard disclosureAccepted else { needsDisclosure = true; showDisclosure(); return }
         if session == nil || status != .connected { connect() }
         session?.resumeInput()
-        mic.onLevel = { [weak self] lv in DispatchQueue.main.async { self?.overlay.model.setMicLevel(lv) } }
-        mic.onChunk = { [weak self] c in
-            guard let self else { return }
-            self.audioSeq &+= 1
-            self.session?.sendAudio(c, seq: self.audioSeq)
-        }
         mic.deviceID = chosenMicrophone
+        beginAudioCapture(requiresLive: false)
         do {
             try mic.start()
             listening = true
             overlay.model.set(state: .listening)
         } catch {
+            endAudioCapture()
             overlay.model.showError("Microphone unavailable")
         }
     }
@@ -977,6 +1097,7 @@ final class AppState: ObservableObject {
     func stopListening() {
         guard listening, !live else { return }
         mic.stop()
+        endAudioCapture()
         listening = false
         session?.endAudio()
         overlay.model.set(state: .thinking)

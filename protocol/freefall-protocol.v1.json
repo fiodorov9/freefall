@@ -388,7 +388,7 @@
       "x-events": ["computer.label.updated"], "x-direction": "brain-to-client", "x-swift": "LabelUpdated",
       "type": "object", "required": ["label"], "additionalProperties": false,
       "properties": {
-        "label": {"type": "string", "examples": ["Listening", "Thinking", "Working", "Paused", "Waiting for you", "Idle"]},
+        "label": {"type": "string", "description": "\"Listening\" is the resting label: the brain sends it between tasks whether or not the client's microphone is open, and a client drops its pending commands and releases held input on it (as on \"Paused\"). A client shows it as listening only while its microphone is capturing, and as idle otherwise.", "examples": ["Listening", "Thinking", "Working", "Paused", "Waiting for you", "Idle"]},
         "detail": {"type": "string"}
       },
       "examples": [{"label": "Listening"}]

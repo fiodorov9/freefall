@@ -38,6 +38,7 @@ enum Connect {
             cfg.pointerTolerance = tol
         }
         cfg.speakLive = args.flags.contains("speak")
+        cfg.sendsMicrophone = false  // this client never opens the microphone (public #1182)
         // --tts system|openai|off: speak `say` lines (off by default here).
         switch args.options["tts"] {
         case nil, "off": break
@@ -70,6 +71,7 @@ enum Connect {
             }
             if args.flags.contains("live") || args.options["live-provider"] != nil {
                 log("live.start \(args.options["live-provider"] ?? "(brain default)")")
+                log("live: this client sends no microphone audio, so Live sees the screen but does not hear you; to talk to Live, use Live in the app's popover")
                 s.startLive(provider: args.options["live-provider"])
             }
         }

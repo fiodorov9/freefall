@@ -79,15 +79,21 @@ def _safe_error_text(body: bytes, limit: int = 400) -> str:
 
 async def _sse_data(resp: httpx.Response) -> AsyncIterator[str | None]:
     """Mark event boundaries with None, including a missing final blank line."""
+    saw_data = False
     async for line in resp.aiter_lines():
         if not line:
             yield None
         elif line.startswith("data:"):
             data = line[5:].strip()
+            if not data:
+                continue
+            saw_data = True
             if data == "[DONE]":
                 break
-            if data:
-                yield data
+            yield data
+    if not saw_data:
+        kind = resp.headers.get("content-type", "").split(";")[0] or "no content type"
+        raise ProviderError(f"{resp.url.host} sent no stream events (reply type {kind})")
     yield None
 
 

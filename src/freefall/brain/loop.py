@@ -42,7 +42,7 @@ from ..commands import (
 from ..decide import base as dq
 from ..decide.base import Decider
 from ..open_links import SCHEME
-from ..providers.base import Message, Provider, unreadable_reply
+from ..providers.base import Message, Provider, ProviderError, unreadable_reply
 from ..redact import error_text
 from ..safety.gate import (
     AX_FOCUS_FAILED,
@@ -389,6 +389,7 @@ class Brain:
         app_notes=None,
         front_app: FrontApp | None = None,
         frames_held: Callable[[], tuple[str, float] | None] | None = None,
+        frame_ready: Callable[[Frame], bool] | None = None,
     ):
         self.provider = provider
         # (reason, brain time the hold was reported) while the client holds
@@ -396,6 +397,7 @@ class Brain:
         # no done is judged from, a frame that arrived before the hold.
         self.frames_held = frames_held
         self._verify_held: str | None = None  # why the last done check was not judged
+        self.frame_ready = frame_ready
         # Reads and activates the frontmost app (act/focus.py); the CLI sets
         # it in live mode. None: keyboard lines are never refocused.
         self.front_app = front_app
@@ -1634,23 +1636,40 @@ class Brain:
         run gives up (frames_held_max_s, or a stop)."""
         held = self.frames_held() if self.frames_held else None
         if held is None:
-            return None
-        reason, since = held
+            frame = self.ring.newest()
+            if self.frame_ready is None or frame is None or self.frame_ready(frame):
+                return None
+        reason, since = held or ("waiting for a fresh frame after capture resumed", self.clock.now())
         self.print(f"waiting: the app is holding screen frames ({reason})")
         self._log("frames_held", reason=reason)
         deadline = self.clock.now() + self.cfg.frames_held_max_s
-        while (held := self.frames_held()) is not None:
+        while self.frames_held and (held := self.frames_held()) is not None:
             reason, since = held
             if self.clock.now() >= deadline or self.killswitch.stopped:
                 return reason
             await asyncio.sleep(0.1)
-        # Arrival time, not seq: a capture restart numbers frames from 1 again.
-        # A hold that cleared just before the deadline still gets a fair wait.
-        fresh = await self.ring.wait_for(lambda f: f.t > since, max(2.0, deadline - self.clock.now()))
-        return None if fresh is not None else reason
+        # A clear just before the deadline still gets a fair wait. A session
+        # knows which generation a frame belongs to, even across clock ties
+        # or a restarted capture sequence; other callers keep the time check.
+        fresh = await self.ring.wait_for(
+            lambda f: (
+                self.killswitch.stopped
+                or (
+                    not (self.frames_held and self.frames_held())
+                    and (self.frame_ready(f) if self.frame_ready else f.t > since)
+                )
+            ),
+            max(2.0, deadline - self.clock.now()),
+            poll=0.1,
+        )
+        return None if fresh is not None and not self.killswitch.stopped else reason
 
     def _frames_held_now(self) -> bool:
-        return self.frames_held is not None and self.frames_held() is not None
+        frame = self.ring.newest()
+        return bool(
+            (self.frames_held and self.frames_held() is not None)
+            or (self.frame_ready and frame is not None and not self.frame_ready(frame))
+        )
 
     async def _turn(self, turn: int) -> tuple[int, bool]:
         """Run one planner turn. Returns (#commands, stopped_early)."""
@@ -1850,6 +1869,10 @@ class Brain:
                     self.print(f"reply incomplete: {guard.missing} chunk(s) arrived after a gap that never filled")
                     self._log("stream_gap", turn=turn, waiting=guard.missing)
                     self.feedback.append("Part of your reply was lost in transit; the lines after it did not run.")
+                elif not guard.text.strip() and not self._stopping():
+                    # A stream of role or usage events can end normally. Sending
+                    # the screen again with command feedback would waste a turn.
+                    raise ProviderError("the planner returned no text")
                 else:
                     handle(parser.flush(), self.clock.now(), line_start)
             queue.put_nowait(None)

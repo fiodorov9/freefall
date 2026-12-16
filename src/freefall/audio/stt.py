@@ -383,6 +383,20 @@ class DeepSeekTranscription:
         return (resp.json().get("text") or "").strip()
 
 
+class SpeechOff(RuntimeError):
+    """Push to talk is off: the planner runs on this computer and no speech
+    model was picked for it (public #1220, safety/egress.keep_local)."""
+
+
+class OffSTT:
+    """stt = "off": refuses every utterance before any audio goes anywhere."""
+
+    name = "off"
+
+    async def transcribe(self, pcm: bytes, rate: int) -> str:
+        raise SpeechOff("push to talk is off: pick a speech model on this computer, or set stt")
+
+
 class FakeSTT:
     def __init__(self, text: str = ""):
         self.text = text
@@ -410,6 +424,8 @@ def make_stt(spec: str, config: Config) -> STT:
     language = getattr(config, "stt_language", "")
     if vendor == "fake":
         return FakeSTT(model)
+    if vendor == "off":
+        return OffSTT()
     if vendor == LOCAL_VENDOR:
         return LocalWhisper(model, config.base_url_unchecked(LOCAL_VENDOR), language)
     if vendor in {"openai", "groq", "openai-compatible"}:

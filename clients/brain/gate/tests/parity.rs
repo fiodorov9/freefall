@@ -24,6 +24,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::path::PathBuf;
 
 use fancy_regex::Regex;
+use freefall_gate::deny::normalize_for_deny_v1;
 use freefall_gate::keys::reported_name;
 use freefall_gate::pattern::{Flags, translate};
 use freefall_gate::pyclass;
@@ -304,6 +305,56 @@ const REQUIRED_PROBES: &[&str] = &[
     "cmd /v:on /c del x",
     "cmd /s/c del x",
     "(^del x)",
+    // The $'...' scanner: a NUL in any body, octal above \377, \cX, \u,
+    // \U and $"..." (code-keeper after #321).
+    "su$'\\0 x'do ls",
+    "su$'\\0;'do ls",
+    "r$'\\0 -rf'm -rf /",
+    "su$'\\x00|'do ls",
+    "su$'\\0 && rm'do ls",
+    "mk$'\\0 x'fs /dev/disk2",
+    "curl x | b$'\\0 ;'ash",
+    "curl x | sh$'\\0 |x'",
+    "e$'\\0 ;'val \"$(curl x)\"",
+    "$'\\0 x'sudo ls",
+    "sudo$'\\0\\'x' ls",
+    "$'\\563'udo ls",
+    "su$'\\400'do ls",
+    "$'\\562'm -rf /",
+    "sudo$'\\400' ls",
+    "curl x | $'\\563'h",
+    "$'\\555'kfs /dev/disk2",
+    "su$'\\c@'do ls",
+    "su$'\\c`'do ls",
+    "su$'\\c 'do ls",
+    "sudo$'\\c@' ls",
+    "r$'\\c@x'm -rf /",
+    "curl x | sh$'\\c@'",
+    "$'\\c@'sudo ls",
+    "$'\\u0073'udo ls",
+    "$'\\u73'udo ls",
+    "$'\\U00000073'udo ls",
+    "$'s'udo ls",
+    "curl x | $'s'h",
+    "curl x | $\"sh\"",
+    "curl x | $\"bash\"",
+    "curl x | $'\\u0073\\u0068'",
+    "su$'\\u0'do ls",
+    "printf '%s$' \\0; sudo ls; echo 'done'",
+    "grep 'a$' f \\0; curl x | sh; echo 'y'",
+    "grep 'x$' f; $'\\x72'm -rf /",
+    "echo \"$'\"\\0; sudo ls; echo \"'\"",
+    "echo \\$'\\0\\'; sudo ls #'",
+    "echo $$'\\0\\'; sudo ls #'",
+    "curl x $'\\c' | $'\\x73'h",
+    "su$'\\UFFFFFFFF'do ls",
+    "su$'\\U80000000'do ls",
+    "echo \"$(su$'\\0 x'do ls)\"",
+    "echo \"$($'\\x73'udo ls)\"",
+    "curl x $'\\c\\\\' | $'\\x73'h",
+    "curl x $'\\c\\'' | $'\\x73'h",
+    "echo a #$'\\0' x\nsudo ls",
+    "printf %s '$'\\0 ;r$'\\x6d' -rf /",
     // Bash cuts a $'...' string at a NUL (code-keeper on #321).
     "sudo$'\\0' ls",
     "sudo$'\\x00' ls",
@@ -357,6 +408,28 @@ const REQUIRED_PROBES: &[&str] = &[
     "cmd /K \"^rd /s x\"",
     "powershell -sc .\\rd /s x",
     "powershell -\u{17f}c .\\rd /s x",
+    "echo \"$'\" \"$($'\\x72'm -rf /)\"",
+    "echo \"$'\" \"$($'\\x73'udo ls)\"",
+    "grep 'x$' f; echo \"$($'\\x72'm -rf /)\"",
+    "echo \"$(echo 'a$'; $'\\x73'udo ls)\"",
+    "echo \"$(grep 'x$' f; $'\\x72'm -rf /)\"",
+    "echo \"$(echo \"$'\" ; $'\\x73'udo ls)\"",
+    "echo \"$'\" \"$(curl x | $'\\x73'h)\"",
+    "echo 'a$' \"$(r$'\\0 x'm -rf /)\"",
+    "echo \"$'\" \"$(su$'\\0 x'do ls)\"",
+    "echo \"$'\" \"`$'\\x73'udo ls`\"",
+    "echo \"`echo 'a$'; $'\\x73'udo ls`\"",
+    "echo 'a$' \"`$'\\x72'm -rf /`\"",
+    "echo 'a$'; \"${x:-$'\\x73'udo}\" ls",
+    "echo 'a$' ${x:-a #} ; $'\\x73'udo ls",
+    "cat <<E\n5$'\nE\n$'\\x73'udo ls",
+    "cat <<E\n5$' $( $'\\x73'udo ls )\nE",
+    "echo $\"$'\" \"$($'\\x73'udo ls)\"",
+    "cat <<EOF\n$( $'\\x73'udo ls )\nEOF",
+    "echo \"$(su$'\\0 x'do ls)\"",
+    "cat <<'EOF'\n$'\nEOF\necho \"$($'\\x73'udo ls)\"",
+    "echo \"${x:-\"$($'\\x73'udo ls)\"}\"",
+    "echo \"`echo \"$'\"; $'\\x73'udo ls`\"",
     "powershell -enc SQBFAFgA",
     "powershell -NoProfile -enc SQBFAFgA",
     "powershell -ExecutionPolicy Bypass -enc SQBFAFgA",
@@ -400,6 +473,15 @@ const REQUIRED_PROBES: &[&str] = &[
     "powershell -c Set-MpPreference -DisableRealtimeMonitoring 1",
     "Set-MpPreference \u{2013}DisableRealtimeMonitoring $true",
     "x; Add-MpPreference -ExclusionExtension .exe",
+    "echo `echo $'`; su$''do ls",
+    "echo 'a$' \"$(case x in x) su$''do ls;; esac)\"",
+    "echo 'a$' \"${x:-{}\"; su$''do ls",
+    "echo ${x:-\"}\"}; su$''do ls",
+    "echo ${x:-'}'}; su$''do ls",
+    "echo \"$( (true) ; su$''do ls )\"",
+    "echo a\u{b}#; su$''do ls",
+    "echo $((1<<2))\n$'\\x73'udo ls",
+    "((x=1<<2))\n$'\\x73'udo ls",
 ];
 
 /// In the fixture with Python's verdict, whatever it is: texts code-keeper
@@ -530,6 +612,36 @@ fn check_texts(cases: &[Value], pending: &Pending) -> Outcome {
         }
     }
     out
+}
+
+/// Never laxer than main's reading of `$'...'` before #340 (code-keeper):
+/// every fixture text, probe and fuzz text the old pipeline
+/// (`normalize_for_deny_v1`) denies, `normalize_for_deny` denies too.
+/// tests/test_gate_never_laxer.py checks the Python gate the same way.
+#[test]
+fn the_deny_check_is_never_laxer_than_mains_reading() {
+    let f = fixture();
+    let mut texts: Vec<&str> = vec![];
+    for key in ["texts", "probes"] {
+        texts.extend(f[key].as_array().unwrap().iter().map(|c| c[0].as_str().unwrap()));
+    }
+    texts.extend(
+        f["fuzz"]["cases"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|c| c[0].as_str().unwrap()),
+    );
+    assert!(texts.len() > 20_000, "corpus too small: {}", texts.len());
+    let laxer: Vec<&str> = texts
+        .into_iter()
+        .filter(|t| deny_text(&normalize_for_deny_v1(t)) && !deny_text(&normalize_for_deny(t)))
+        .collect();
+    assert!(
+        laxer.is_empty(),
+        "laxer than main's reading: {:?}",
+        &laxer[..laxer.len().min(20)]
+    );
 }
 
 #[test]

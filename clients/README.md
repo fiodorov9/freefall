@@ -37,9 +37,10 @@ Try a client against a local brain, with the fakes:
 cargo run --manifest-path clients/Cargo.toml -p freefall-linux -- --fake --text "show me a dry run"
 ```
 
-Modes: dry-run (the default), background, guide (explain, point and draw;
-the client refuses every acting command itself) and drive (needs the app's
-consent flow, so the headless binaries refuse it).
+Modes: dry-run (the default), background (needs `--private`: it acts only on
+the bound app), guide (explain, point and draw; the client refuses every
+acting command itself) and drive (needs the app's consent flow, so the
+headless binaries refuse it).
 
 ## Linux client
 

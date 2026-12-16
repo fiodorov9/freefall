@@ -19,7 +19,7 @@ from .. import draw, instant
 from ..app_notes import AppNotes
 from ..audio.local_speech import LocalSpeechError, is_local
 from ..audio.early import EarlyTranscriber, early_enabled
-from ..audio.stt import AudioTooLong, MissingSTTKey, make_stt, voice_stays_local
+from ..audio.stt import AudioTooLong, MissingSTTKey, SpeechOff, make_stt, voice_stays_local
 from ..audio.utterance import clean_transcript, heard_speech, is_stop
 from ..brain import BrainConfig
 from ..brain.prompt import BACKGROUND_HINT
@@ -295,6 +295,10 @@ class Session:
         # Accessibility access (client.state frames_held). Turns and Live
         # actions wait: the newest frame may be stale.
         self.frames_held: tuple[str, float] | None = None
+        # A clear report can precede its JPEG. Keep the hold's generation so
+        # neither that gap nor a later command can reuse a pre-hold frame.
+        self._frame_hold: tuple[str, float] | None = None
+        self._frame_generation = 0
         # The brain's half of the owner proof (Hub.owner_proof), sent back in
         # session.created so the app knows this is the brain it started.
         self.owner_proof = None
@@ -535,6 +539,9 @@ class Session:
         if self.cfg.ring_size:
             self._validated_jpeg = (payload, w, h)
         prev = self.ring.newest()
+        meta = {"client_ts": ts, "display": self.display}
+        if self._frame_generation:
+            meta["hold_generation"] = self._frame_generation if self.frames_held is None else -1
         self.ring.push(
             Frame(
                 payload,
@@ -542,7 +549,7 @@ class Session:
                 h,
                 self.clock.now(),
                 changed=not prev or prev.jpeg != payload,
-                meta={"client_ts": ts, "display": self.display},
+                meta=meta,
             ),
             seq=seq,
         )
@@ -604,6 +611,14 @@ class Session:
                 ),
                 f"No key for {exc.vendor_label} speech to text. Add it in Settings > Models, or pick "
                 "a speech model on this Mac in Settings > Voice. You can still type.",
+            )
+        except SpeechOff:
+            # public #1220: a local planner sends no voice to a hosted service.
+            await self.audio_error(
+                _fit("Pick a speech model in Settings > Voice.", "Voice is off. See Settings."),
+                "Your model runs on this computer, so push to talk does not send your voice to a hosted "
+                "speech service. Pick a speech model on this computer in Settings > Voice, or set stt to "
+                "choose one. Nothing was sent. You can still type.",
             )
         except AudioTooLong as exc:
             # DeepSeek takes 120 s at most: say so instead of failing silently.
@@ -885,6 +900,7 @@ class Session:
             app_notes=AppNotes.in_data_dir(cfg.data_dir) if self.app_notes and getattr(cfg, "data_dir", "") else None,
             telemetry=self.telemetry,
             frames_held=lambda: self.frames_held,
+            frame_ready=lambda f: self.frame_hold(f) is None and (self.fresh_after is None or f.t > self.fresh_after),
             config=BrainConfig(
                 dry_run=self.mode == "dry-run",
                 max_turns=cfg.turns_for(self.mode),
@@ -1026,19 +1042,65 @@ class Session:
         (brain time) may be stale."""
         if reason is None:
             self.frames_held = None
+            self.ring.notify()
             return
         if not isinstance(reason, str) or not reason or len(reason) > 200 or not reason.isprintable():
             raise ValueError("invalid frames_held")
+        if self.frames_held is None:
+            self._frame_generation += 1
         self.frames_held = (reason, self.frames_held[1] if self.frames_held else self.clock.now())
+        self._frame_hold = self.frames_held
+        self.ring.notify()
+
+    def frame_hold(self, frame=None):
+        """A hold includes recovery until a frame accepted after clear arrives.
+
+        A command keeps the generation of the frame it was planned on, even
+        when a newer frame has since arrived. Client seq and clock ties do
+        not decide this: a capture can restart, or several frames share a tick.
+        """
+        if self.frames_held is not None:
+            return self.frames_held
+        frame = frame if frame is not None else self.ring.newest()
+        if self._frame_hold and (frame is None or frame.meta.get("hold_generation", 0) != self._frame_generation):
+            return self._frame_hold
+        return None
 
     def held_message(self):
-        return f"held: the app is not sending the screen ({self.frames_held[0]}); wait until it does"
+        if self.frames_held is not None:
+            return f"held: the app is not sending the screen ({self.frames_held[0]}); wait until it does"
+        return "held: waiting for a fresh frame after the app resumed sending the screen"
 
-    async def fresh(self):
-        if self.fresh_after is not None:
-            if not await self.ring.wait_for(lambda f: f.t > self.fresh_after, 5):
+    async def fresh(self, *, allow_held=False):
+        while True:
+            if self.frames_held is not None:
+                if allow_held:
+                    return  # the planner waits for recovery within frames_held_max_s
+                raise ValueError(self.held_message())
+            after = self.fresh_after
+            if after is None and self.frame_hold() is None:
+                return
+            # A hold and its clear can both land during the wait, back to
+            # back, so frames_held alone may not show it: the generation does.
+            generation = self._frame_generation
+            if not await self.ring.wait_for(
+                lambda f, after=after, generation=generation: (
+                    self.frames_held is not None
+                    or self._frame_generation != generation
+                    or (self.frame_hold(f) is None and (after is None or f.t > after))
+                ),
+                5,
+            ):
                 raise ValueError("waiting for a fresh frame")
+            if self._frame_generation != generation and not allow_held:
+                # Any hold during the wait refuses the action, even one
+                # already cleared by now.
+                raise ValueError(self.held_message())
+            # Another hold or Stop can land while this wait is pending.
+            if self.frames_held is not None or self._frame_generation != generation or self.fresh_after != after:
+                continue
             self.fresh_after = None
+            return
 
     async def _cancelled_job(self, t):
         # Closing Live can cancel a job through its delegate watcher.
@@ -1058,7 +1120,7 @@ class Session:
             await self.publish_tasks()
             await self.label("Thinking")
             async with asyncio.timeout(self.cfg.max_seconds):
-                await self.fresh()
+                await self.fresh(allow_held=True)
                 self.planning = b
                 try:
                     if routine is None:
@@ -1169,7 +1231,7 @@ class Session:
         status = "stopped"
         try:
             async with asyncio.timeout(self.cfg.max_seconds):
-                await self.fresh()
+                await self.fresh(allow_held=True)
                 b = self.brain(decider=decider, model=NoModel())
                 # Frames held by the app: the newest is from before the hold.
                 if (why := await b._wait_frames()) is not None:
@@ -1516,6 +1578,7 @@ class Session:
             case "observe":
                 if not await self.ring.wait_first():
                     raise ValueError("no screen frame")
+                await self.fresh()
                 f = self.ring.newest()
                 return dict(
                     jpeg=f.b64(),
@@ -1580,6 +1643,7 @@ class Session:
                 if thinking:
                     await self.label("Thinking")
                 try:
+                    await self.fresh()
                     answers = await get_decider(self.cfg.decider, self.cfg).decide(
                         [Question(**q) for q in args["questions"]],
                         images=self.ring.latest(),

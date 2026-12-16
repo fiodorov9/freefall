@@ -10,7 +10,7 @@ import pytest
 
 from freefall.brain import RunResult
 from freefall.config import Config
-from freefall.providers import get_provider
+from freefall.providers import _http, get_provider
 from freefall.providers.base import Message, ProviderError
 from freefall.redact import error_text
 from freefall.server.session import failure_message
@@ -79,6 +79,35 @@ def test_responses_reply_that_is_not_a_stream_says_so(key, responses):
         lambda r: httpx.Response(200, content=b"<html>login</html>", headers={"content-type": "text/html"})
     )
     assert fail_with(provider) == "api.openai.com sent no stream events (reply type text/html)"
+
+
+@pytest.mark.parametrize(
+    "mime, body",
+    [
+        ("text/html", "<html>login</html>"),
+        ("application/json", json.dumps({"choices": [{"message": {"content": 'done "Q3 Report"'}}]})),
+    ],
+)
+def test_non_stream_reply_stops_the_brain_without_resending_the_screen(monkeypatch, mime, body):
+    requests = []
+
+    def reply(request):
+        requests.append(request)
+        return httpx.Response(200, text=body, headers={"content-type": f"{mime}; charset=utf-8"})
+
+    async def run():
+        async with httpx.AsyncClient(transport=httpx.MockTransport(reply)) as client:
+            monkeypatch.setattr(_http, "client", lambda base_url: client)
+            brain, *_ = test_brain.make("", max_turns=6)
+            brain.provider = get_provider("lmstudio:test")
+            return await brain.run("Read the report title")
+
+    result = asyncio.run(run())
+    assert len(requests) == 1 and b"data:image/" in requests[0].content
+    assert result.status == "error" and result.commands == 0
+    assert failure_message(result) == (
+        f"Model call failed (lmstudio:test): localhost sent no stream events (reply type {mime})"
+    )
 
 
 def test_responses_malformed_event_says_so(key, responses):

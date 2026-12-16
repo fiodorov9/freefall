@@ -817,6 +817,23 @@ import Testing
         #expect(!mic.running)
     }
 
+    @Test func micStreamerEmitsSilentBuffersAsAudio() {
+        let fmt = AVAudioFormat(standardFormatWithSampleRate: 48_000, channels: 2)!
+        let n = AVAudioFrameCount(48_000 * 0.2)
+        let buf = AVAudioPCMBuffer(pcmFormat: fmt, frameCapacity: n)!
+        buf.frameLength = n
+        for ch in 0..<2 { for i in 0..<Int(n) { buf.floatChannelData![ch][i] = 0 } }
+        let mic = MicStreamer()
+        var chunks = 0
+        var level = -1.0
+        mic.onChunk = { _ in chunks += 1 }
+        mic.onLevel = { level = $0 }
+        mic.handle(buf)
+        // Silence still arrives as PCM: only missing callbacks mean a dead mic.
+        #expect(chunks == 4 || chunks == 5)
+        #expect(level == 0)
+    }
+
     // MARK: Frame gate
 
     @Test func frameGateFindsChangedRegion() {

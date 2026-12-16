@@ -174,6 +174,12 @@ mod linux {
     use crate::proc::ProcProbe;
     use crate::target::{self, Candidate};
 
+    /// How long `--private NAME` waits for the app to register on the AT-SPI
+    /// bus after `DbusSource::connect` turned accessibility on, and how often
+    /// it looks (see [`target::resolve_waiting`]).
+    const REGISTER_WAIT: std::time::Duration = std::time::Duration::from_secs(5);
+    const REGISTER_POLL: std::time::Duration = std::time::Duration::from_millis(250);
+
     fn atspi_candidates(src: &mut atspi_dbus::DbusSource, probe: &ProcProbe) -> Vec<Candidate> {
         src.app_names()
             .into_iter()
@@ -207,11 +213,11 @@ mod linux {
             DisplayServer::X11 => {
                 let x = x11::X11::connect()?;
                 let target = match (private, atspi.as_mut()) {
-                    (Some(name), Some(a)) => {
+                    (Some(name), Some(a)) => Some(target::resolve_waiting(name, REGISTER_WAIT, REGISTER_POLL, || {
                         let mut candidates = x.candidates(&probe);
                         candidates.extend(atspi_candidates(a, &probe));
-                        Some(target::resolve(name, &target::merge(candidates))?)
-                    }
+                        candidates
+                    })?),
                     _ => None,
                 };
                 let capture = x11::X11Capture::new(x, target)?;
@@ -238,7 +244,9 @@ mod linux {
             }
             DisplayServer::Wayland => {
                 let target = match (private, atspi.as_mut()) {
-                    (Some(name), Some(a)) => Some(target::resolve(name, &target::merge(atspi_candidates(a, &probe)))?),
+                    (Some(name), Some(a)) => Some(target::resolve_waiting(name, REGISTER_WAIT, REGISTER_POLL, || {
+                        atspi_candidates(a, &probe)
+                    })?),
                     _ => None,
                 };
                 let mut session = portal_dbus::Portal::connect()?.start(target.is_some(), mode == Mode::Drive)?;

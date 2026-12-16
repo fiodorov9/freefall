@@ -63,6 +63,11 @@ pub fn parse_args(args: &[String]) -> Result<Args, String> {
     if a.mode == Mode::Drive {
         return Err("drive mode needs the app's consent flow, which this headless client does not have".into());
     }
+    // Background acts only on a bound app, and only --private binds one: a full
+    // screen session would answer every acting line with no_target_app (#1155).
+    if a.mode == Mode::Background && a.private.is_none() {
+        return Err("background mode acts on one app: add --private APP, for example --private notepad".into());
+    }
     if a.text.as_ref().is_some_and(|text| text.trim().is_empty()) {
         return Err("--text needs a non-empty request".into());
     }
@@ -430,6 +435,15 @@ mod tests {
         );
         assert!(parse_args(&s(&["--text", "  "])).is_err());
         assert!(parse_args(&s(&["--mode", "drive"])).is_err());
+        assert!(
+            parse_args(&s(&["--mode", "background"]))
+                .unwrap_err()
+                .contains("--private"),
+            "full screen binds no app, so background could never act"
+        );
+        for mode in ["dry-run", "guide"] {
+            assert!(parse_args(&s(&["--mode", mode])).is_ok(), "{mode} needs no --private");
+        }
         assert!(parse_args(&s(&["--mode"])).is_err());
         assert!(parse_args(&s(&["--bogus"])).is_err());
         assert_eq!(

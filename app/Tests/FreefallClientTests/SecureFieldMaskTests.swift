@@ -156,6 +156,46 @@ import Testing
         return (m, box)
     }
 
+    /// Public #1280: our own windows are scanned on main (a worker walking our
+    /// SwiftUI children could wait for main while holding the Accessibility
+    /// lock the next focus check needs), in both capture modes. The focused
+    /// field is masked on every frame meanwhile; other apps stay in the background.
+    @Test func ownWindowsAreScannedOnMainInBothCaptureModes() async {
+        let pid = getpid()
+        let other = CGRect(x: 50, y: 90, width: 80, height: 20)
+        for scope in [SecureFieldMask.Scope.screen(front: pid), .app(pid)] {
+            let (m, box) = mask { _ in .secure(Self.secureField) }
+            m.scan = { target in
+                #expect(target == pid)
+                #expect(Thread.isMainThread)
+                return .init(rects: [other])
+            }
+            let first = await Task.detached { m.verdict(scope) }.value
+            #expect(first == .mask([Self.secureField]))
+            // Wait behind the queued refresh without guessing how long it takes.
+            await withCheckedContinuation { done in DispatchQueue.main.async { done.resume() } }
+            #expect(box.queued.isEmpty)
+            #expect(m.verdict(scope) == .mask([Self.secureField, other]))
+            // A different process keeps its background scan and its own mask.
+            #expect(m.verdict(.app(pid + 1)) == .mask([Self.secureField]))
+            #expect(box.queued.count == 1)
+        }
+    }
+
+    /// The holds do not change for our own app: no Accessibility, or a focus
+    /// that cannot be checked, still holds the frame before any scan.
+    @Test func ownWindowsStillHoldWhenFocusIsUnknown() {
+        let pid = getpid()
+        let (m, box) = mask { _ in .unknown }
+        m.scan = { _ in Issue.record("no scan before a hold"); return .init(rects: []) }
+        #expect(m.verdict(.app(pid)) == .hold(.focusedUnknown))
+        box.trusted = false
+        let (n, nbox) = mask { _ in .none }
+        nbox.trusted = false
+        #expect(n.verdict(.screen(front: pid)) == .hold(.noAccess))
+        #expect(box.queued.isEmpty && nbox.queued.isEmpty)
+    }
+
     @Test func theFocusedFieldIsMaskedOnEveryFrameAndTheScanIsCached() {
         let (m, box) = mask { _ in .secure(CGRect(x: 1, y: 1, width: 5, height: 5)) }
         #expect(m.verdict(.screen(front: 42)) == .mask([CGRect(x: 1, y: 1, width: 5, height: 5)]))

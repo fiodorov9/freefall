@@ -14,12 +14,14 @@ Dry-run is the default. Full screen is the default capture scope; `--private
 APP` (the executable name, e.g. `notepad`) binds the session to the topmost
 running instance of that app (pid plus process creation time). The taskbar
 and the desktop are never part of an app, so `--private explorer` binds a File
-Explorer window and shares neither. The client
-prints what it shares before the first frame, and Windows draws its yellow
-capture border around it while the run lasts. `--private WindowsTerminal` is
-refused: its tabs can hold other programs, so the agent could see or type into
-the wrong one. Start a shell in a console window of its own (`conhost.exe
-powershell`) and name the shell. Esc twice stops everything.
+Explorer window and shares neither. Background
+mode needs `--private APP`: it only acts on the bound app, and a full-screen
+session binds none. The client prints what it shares before the first
+frame, and Windows draws its yellow capture border around it while the run
+lasts. `--private WindowsTerminal` is refused: its tabs can hold other
+programs, so the agent could see or type into the wrong one. Start a shell in
+a console window of its own (`conhost.exe powershell`) and name the shell.
+Esc twice stops everything.
 
 Command results and replies go to stdout. The exit status is 0 when the task
 is done, when you stopped it with Esc twice, or when there was no `--text`
@@ -148,23 +150,25 @@ appeared in any tree, every read and frame was the fixture's, a full-screen
 frame is a JPEG of the primary display, and the hooks turn the user's Esc
 twice into a stop while ignoring the agent's own tagged Esc.
 
-## What runs on real Windows
+## Windows CI coverage
 
-CI runs on `windows-latest`: clippy and every client test, then each test in
-`tests/e2e_windows.rs` in its own process on the runner's desktop (fixture
-app, UI Automation, capture, hooks). The `msi` job builds the MSI, installs
-it, checks the Apps and features and Start menu entries and the installed
-brain, and removes it (`packaging/check-msi.ps1`).
+The [CI workflow](../../.github/workflows/ci.yml) runs Clippy and the Rust
+client tests on a Windows runner, then the desktop end-to-end tests against
+the fixture app: capture, UI Automation and the hooks. The separate `msi` job
+builds the installer, then installs, checks and removes it.
 
 By hand on Windows 11 (build 26300), Private mode bound to and read Notepad,
-Calculator, Settings, Paint, Character Map (two windows), winver, Snipping
-Tool and Windows Terminal.
+Calculator, Settings, Paint, Character Map (two windows), winver and Snipping
+Tool.
 
 Not covered by CI or those runs: displays scaled above 100% and more than one
 monitor, Store apps started from a shell (they can stay on their splash
 screen), and apps that run as administrator: Windows hides their UI
 Automation tree from a client that is not elevated, so Private mode sees an
 empty tree there.
+
+Try the release on your own setup and report differences, especially for
+particular apps, Windows versions and display configurations.
 
 ## Packaging
 

@@ -526,6 +526,13 @@ def voice_check(cfg: Config, probe=None) -> tuple[str, str | None]:
     lang = f", language {language_name(cfg.stt_language)}" if cfg.stt_language else ", language auto"
     if vendor == "fake":
         return f"{cfg.stt} (scripted, no audio is sent anywhere){lang}", None
+    if vendor == "off":
+        # Not a problem to fix: typing works, and no audio goes anywhere.
+        return (
+            "off (your model runs on this computer; pick a speech model here with --stt parakeet:v3 "
+            "or Settings > Voice, or set stt to choose a hosted one)",
+            None,
+        )
     if local_speech.is_local(cfg.stt):
         # Built-in on-device model: check the runtime and the weights, nothing is sent.
         issue = local_speech.problem(cfg.stt)
@@ -748,6 +755,8 @@ async def _run_async(args, cfg: Config) -> int:
     out(f"freefall {__version__} | mode={mode} | session {tele.session_id}")
 
     provider = get_provider(cfg.provider, cfg)
+    for note in cfg.kept_local:
+        out(f"note: {note}")
     decider_spec = cfg.decider
     if not _vendor_has_key(cfg, decider_spec):
         out(f"decider {decider_spec}: key missing, using offline 'local' decider")
@@ -959,6 +968,12 @@ async def _voice_start(args, cfg: Config, decider, brain, out):
     from .audio.voice import TranscriptionFailed, VoiceDecisionFailed
     from .audio.early import early_enabled
 
+    if split_spec(cfg.stt)[0] == "off":
+        # public #1220: refuse before recording anything.
+        raise SystemExit(
+            f"speech-to-text: your model {cfg.provider} runs on this computer, so voice is not sent to a hosted "
+            "service. Pass --stt with a speech model on this computer (parakeet:v3) or the hosted one you want."
+        )
     try:
         stt = make_stt(cfg.stt, cfg)
     except ValueError as exc:  # unknown spec, or a local STT URL that is not loopback
@@ -1498,7 +1513,7 @@ def _notes_json(args, cfg, store) -> int:
 
 def serve_notes(cfg: Config) -> list[str]:
     """Adjust cfg for an unattended brain and say what changed, in plain words."""
-    notes = []
+    notes = list(cfg.kept_local)  # public #1220, applied by load_config
     if not _vendor_has_key(cfg, cfg.decider):
         notes.append(f"safety checker {cfg.decider} has no key, using the offline 'local' checker")
         cfg.decider = "local"

@@ -47,6 +47,10 @@ public struct SessionConfig {
     public var takeoverTolerance: PointerTolerance { pointerTolerance.effective(for: mode) }
     /// Live mode: play the agent's voice (brain -> client PCM). Off for freefall-client.
     public var speakLive = false
+    /// This client streams the microphone (the app). The command-line client
+    /// streams none, so its overlay never shows Listening: Live sees the
+    /// screen there but hears nothing (public #1182).
+    public var sendsMicrophone = true
     /// Spoken `say` lines (Settings > Voice). nil = silent (freefall-client default).
     public var speech: SpeechSettings?
     /// The OpenAI key for the optional cloud voice, read only when it is picked.
@@ -160,6 +164,10 @@ public final class ClientSession {
     let work = DispatchQueue(label: "freefall.exec")
     let axWork = DispatchQueue(label: "freefall.ax")
     public private(set) var live: LiveState?
+    /// Whether the app's microphone is capturing right now (push to talk
+    /// held, or Live on). The app owns the microphone, so it answers; nil
+    /// counts Live alone. Read on the main thread, where brain events land.
+    public var microphoneOpen: (() -> Bool)?
     lazy var voice = VoicePlayer()
     var lastState: ClientState?
     var lastFocus: (role: String, title: String, context: String)?
@@ -688,6 +696,21 @@ public final class ClientSession {
                                               truncated: truncated ? true : nil))
     }
 
+    /// The label the overlay shows for the brain's `label`. "Listening" is
+    /// the brain's resting label: it sends it between tasks whether or not
+    /// anything is heard. It shows only while this client's microphone is
+    /// capturing, and as idle otherwise (public #1242). A client that
+    /// streams no microphone never shows it (public #1182).
+    static func shownLabel(_ label: String, microphoneOpen: Bool) -> String {
+        !microphoneOpen && label == AgentLabel.listening.rawValue ? AgentLabel.idle.rawValue : label
+    }
+
+    /// This client's microphone is capturing now: the app's answer
+    /// (`microphoneOpen`) when it gives one, else whether Live is on.
+    var microphoneCapturing: Bool {
+        config.sendsMicrophone && (microphoneOpen?() ?? (live != nil))
+    }
+
     /// The frontmost app name the brain may see (it goes into the planner's
     /// context): in Private mode only the target's own name, never another
     /// app's; on the whole screen, whichever app is in front.
@@ -802,7 +825,7 @@ public final class ClientSession {
                     takeoverPending = false
                     halt(nack: nil)
                 }
-                overlay?.model.setLabel(l.label, detail: l.detail)
+                overlay?.model.setLabel(Self.shownLabel(l.label, microphoneOpen: microphoneCapturing), detail: l.detail)
                 events.label(l)
             }
         case EventType.commands:
@@ -845,7 +868,7 @@ public final class ClientSession {
             if let l = try? env.payload(LiveState.self) {
                 live = l.on ? l : nil
                 if !l.on { voice.flush() }
-                overlay?.model.set(state: l.on ? .listening : .idle)
+                overlay?.model.set(state: l.on && config.sendsMicrophone ? .listening : .idle)
                 if let e = l.error { overlay?.model.showError(e) }
                 events.liveState(l)
             }
