@@ -181,8 +181,26 @@ pub fn find_target(
         .filter(|(_, w)| w.on_screen)
         .find(|(_, w)| image(w.owner.pid).is_some_and(|p| exe_matches(&p, name)))
         .map(|(_, w)| w.owner)
-        .ok_or_else(|| format!("no visible window of an app named {name:?}; start it first"))
+        .ok_or_else(|| {
+            // Windows Terminal draws the windows of cmd, PowerShell and every
+            // other console program, so those programs have none of their own.
+            let terminal = windows
+                .iter()
+                .any(|(_, w)| w.on_screen && image(w.owner.pid).is_some_and(|p| exe_matches(&p, TERMINAL)));
+            if terminal && !exe_matches(name, TERMINAL) {
+                format!(
+                    "no visible window of an app named {name:?}; start it first. A console program \
+                     (cmd, PowerShell) has no window of its own: Windows Terminal shows it, so use \
+                     --private {TERMINAL}"
+                )
+            } else {
+                format!("no visible window of an app named {name:?}; start it first")
+            }
+        })
 }
+
+/// The executable that draws console windows on Windows 11.
+const TERMINAL: &str = "WindowsTerminal";
 
 #[cfg(test)]
 mod tests {
@@ -364,7 +382,45 @@ mod tests {
             })
         };
         assert_eq!(find_target(&list, "notepad", &image).unwrap(), a);
-        assert!(find_target(&list, "word", &image).is_err());
+        assert!(
+            find_target(&list, "word", &image)
+                .unwrap_err()
+                .ends_with("start it first")
+        );
+    }
+
+    #[test]
+    fn a_console_program_is_pointed_to_windows_terminal() {
+        // Seen on Windows 11: `--private cmd` and `--private powershell` found
+        // nothing while both ran, because Windows Terminal owns their windows.
+        let terminal = TargetBinding { pid: 1, start_time: 5 };
+        let list = vec![(
+            1,
+            WindowInfo {
+                owner: terminal,
+                rect: [0.0, 0.0, 1.0, 1.0],
+                on_screen: true,
+            },
+        )];
+        let image = |_| Some(r"C:\Program Files\WindowsApps\Terminal\WindowsTerminal.exe".to_string());
+        for name in ["cmd", "powershell.exe"] {
+            let e = find_target(&list, name, &image).unwrap_err();
+            assert!(e.contains("use --private WindowsTerminal"), "{e}");
+        }
+        assert_eq!(find_target(&list, "windowsterminal", &image).unwrap(), terminal);
+        // Without a Windows Terminal window on screen, the usual hint.
+        let hidden = vec![(
+            1,
+            WindowInfo {
+                on_screen: false,
+                ..list[0].1
+            },
+        )];
+        assert!(
+            find_target(&hidden, "cmd", &image)
+                .unwrap_err()
+                .ends_with("start it first")
+        );
     }
 
     #[test]
