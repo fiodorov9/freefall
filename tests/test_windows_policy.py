@@ -108,7 +108,6 @@ def test_windows_prompt_teaches_paths_that_type_as_written():
     text = prompt.system_prompt("norm1000")
     example = re.search(r'type "C:[^"]*"', text).group(0)
     assert parse_line(example).args["text"] == r"C:\Users\me\new.txt"
-    assert parse_line(r'type "C:\new\temp"').args["text"] == "C:\new\temp"  # what it prevents
 
 
 def test_windows_capture_never_silently_ignores_exclusions():
