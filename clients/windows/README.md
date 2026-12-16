@@ -145,16 +145,23 @@ appeared in any tree, every read and frame was the fixture's, a full-screen
 frame is a JPEG of the primary display, and the hooks turn the user's Esc
 twice into a stop while ignoring the agent's own tagged Esc.
 
-## What has never run on real Windows
+## What runs on real Windows
 
-Everything under `src/win/`, the fixture app and `tests/e2e_windows.rs` have
-only been type-checked (`make check-windows`); there was no Windows machine
-and the `windows-latest` CI job is waiting on GitHub Actions billing. The
-first run there is the real test of: capture (monitor and per-window, the
-first-frame wait, resize handling), the WIC JPEG settings, the UIA cache
-request and pattern calls, posted background messages, SendInput, the hooks,
-the fixture's element numbering, and the MSI. The OS-neutral modules listed
-above are fully tested on macOS.
+CI runs on `windows-latest`: clippy and every client test, then each test in
+`tests/e2e_windows.rs` in its own process on the runner's desktop (fixture
+app, UI Automation, capture, hooks). The `msi` job builds the MSI, installs
+it, checks the Apps and features and Start menu entries and the installed
+brain, and removes it (`packaging/check-msi.ps1`).
+
+By hand on Windows 11 (build 26300), Private mode bound to and read Notepad,
+Calculator, Settings, Paint, Character Map (two windows), winver, Snipping
+Tool and Windows Terminal.
+
+Not covered by CI or those runs: displays scaled above 100% and more than one
+monitor, Store apps started from a shell (they can stay on their splash
+screen), and apps that run as administrator: Windows hides their UI
+Automation tree from a client that is not elevated, so Private mode sees an
+empty tree there.
 
 ## Packaging
 
