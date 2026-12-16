@@ -64,8 +64,13 @@ pub fn disclosure(a: &Args) -> String {
 /// Esc twice may not reach Freefall while it has focus.
 pub fn elevation_note(name: &str, target_elevated: Option<bool>, client_elevated: Option<bool>) -> Option<String> {
     (target_elevated == Some(true) && client_elevated != Some(true)).then(|| {
+        // An unreadable own token is not claimed either way.
+        let freefall = match client_elevated {
+            Some(false) => "Freefall does not",
+            _ => "Freefall may not",
+        };
         format!(
-            "{name} runs as administrator and Freefall does not, so Windows lets Freefall see its windows \
+            "{name} runs as administrator and {freefall}, so Windows lets Freefall see its windows \
              but not read its controls or act in it, and Esc twice may not reach Freefall while {name} has focus."
         )
     })
@@ -199,9 +204,10 @@ mod tests {
         let note = elevation_note("Taskmgr", Some(true), Some(false)).unwrap();
         assert!(note.contains("Taskmgr runs as administrator"), "{note}");
         assert!(note.contains("Esc twice"), "{note}");
+        let unknown = elevation_note("Taskmgr", Some(true), None).unwrap();
         assert!(
-            elevation_note("Taskmgr", Some(true), None).is_some(),
-            "an unreadable own token counts as not elevated"
+            unknown.contains("and Freefall may not,"),
+            "an unreadable own token is not claimed: {unknown}"
         );
         assert_eq!(
             elevation_note("Taskmgr", Some(true), Some(true)),
