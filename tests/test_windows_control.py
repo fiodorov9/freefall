@@ -66,6 +66,37 @@ def test_bridge_reads_the_endpoint_or_falls_back(tmp_path):
     asyncio.run(run())
 
 
+def test_a_stale_endpoint_is_tried_once_until_the_file_changes(tmp_path, monkeypatch):
+    async def run():
+        listener = await asyncio.start_server(lambda r, w: w.close(), "127.0.0.1", 0)
+        port = listener.sockets[0].getsockname()[1]
+        listener.close()
+        await asyncio.wait_for(listener.wait_closed(), 5)  # nothing listens there now
+        path = tmp_path / "control-1.json"
+        path.write_text(json.dumps({"port": port, "token": "old"}), encoding="utf-8")
+        tries = []
+        real = asyncio.open_connection
+
+        async def counting(*args, **kwargs):
+            tries.append(args[1])
+            return await real(*args, **kwargs)
+
+        monkeypatch.setattr(asyncio, "open_connection", counting)
+        refused = set()
+        assert await Bridge._open_windows(path, refused) is None
+        assert await Bridge._open_windows(path, refused) is None
+        assert tries == [port]  # the second call did not wait for another refusal
+        live = await asyncio.start_server(lambda r, w: w.close(), "127.0.0.1", 0)
+        path.write_text(json.dumps({"port": live.sockets[0].getsockname()[1], "token": "new"}), encoding="utf-8")
+        reader, writer, token = await Bridge._open_windows(path, refused)
+        assert token == "new"
+        writer.close()
+        live.close()
+        await asyncio.wait_for(live.wait_closed(), 5)
+
+    asyncio.run(run())
+
+
 @pytest.mark.skipif(sys.platform != "win32", reason="Windows-only end to end")
 def test_windows_serve_and_bridge_end_to_end(monkeypatch, tmp_path):
     import freefall.mcp as mcp
