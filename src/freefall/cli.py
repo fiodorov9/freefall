@@ -747,9 +747,14 @@ async def _run_async(args, cfg: Config) -> int:
     try:
         tele = Telemetry(cfg.runs_dir, clock)
     except OSError as exc:  # e.g. started in C:\Program Files or /, which the user cannot write
+        # Another working folder only helps a relative runs_dir (the default).
+        fix = (
+            "pass --runs-dir with a folder you can write to"
+            if Path(cfg.runs_dir).is_absolute()
+            else "start Freefall from a folder you can write to, or pass --runs-dir"
+        )
         raise ConfigError(
-            f"cannot write the run log in {Path(cfg.runs_dir).absolute()} ({exc.strerror or exc}): "
-            "start Freefall from a folder you can write to, or pass --runs-dir"
+            f"cannot write the run log in {Path(cfg.runs_dir).absolute()} ({exc.strerror or exc}): {fix}"
         ) from None
     mode = "LIVE" if live else "dry-run (nothing is injected)"
     out(f"freefall {__version__} | mode={mode} | session {tele.session_id}")
