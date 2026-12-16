@@ -45,7 +45,15 @@ def test_msi_uses_literal_checkout_paths(tmp_path, checkout):
     exit 1
     """
     subprocess.run(
-        [shutil.which("pwsh") or "powershell.exe", "-NoProfile", "-NonInteractive", "-Command", command],
+        [
+            shutil.which("pwsh") or "powershell.exe",
+            "-NoProfile",
+            "-NonInteractive",
+            "-ExecutionPolicy",
+            "Bypass",
+            "-Command",
+            command,
+        ],
         cwd=tmp_path,
         env={**os.environ, "CHECKOUT": str(root)},
         check=True,
