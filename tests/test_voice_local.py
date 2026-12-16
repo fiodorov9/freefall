@@ -748,3 +748,18 @@ def test_cli_flags_exist():
         ["doctor", "--stt", "whisper-local"],
     ):
         assert build_parser().parse_args(argv).stt_language in {"es", "fr", None}
+
+
+def test_this_computer_names_a_mac_only_on_macos(monkeypatch):
+    import importlib
+    import sys
+
+    from freefall import platforms
+
+    try:
+        for os_name, words in [("darwin", "this Mac"), ("win32", "this computer"), ("linux", "this computer")]:
+            monkeypatch.setattr(sys, "platform", os_name)
+            assert importlib.reload(platforms).THIS_COMPUTER == words
+    finally:
+        monkeypatch.undo()
+        importlib.reload(platforms)
