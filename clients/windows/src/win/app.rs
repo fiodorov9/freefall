@@ -39,6 +39,7 @@ use windows::Win32::System::JobObjects::{
     JOBOBJECT_EXTENDED_LIMIT_INFORMATION, JobObjectExtendedLimitInformation, SetInformationJobObject,
 };
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
+use windows::Win32::UI::Accessibility::{HWINEVENTHOOK, SetWinEventHook, UnhookWinEvent};
 use windows::Win32::UI::Controls::{EM_REPLACESEL, EM_SETSEL};
 use windows::Win32::UI::Input::KeyboardAndMouse::{
     GetAsyncKeyState, MOD_CONTROL, MOD_NOREPEAT, MOD_SHIFT, RegisterHotKey, VK_CONTROL, VK_SPACE,
@@ -144,8 +145,10 @@ pub fn read_key(env: &str) -> Option<String> {
     unsafe {
         CredReadW(&target, CRED_TYPE_GENERIC, None, &mut cred).ok()?;
         let c = &*cred;
-        let bytes = std::slice::from_raw_parts(c.CredentialBlob, c.CredentialBlobSize as usize);
-        let key = String::from_utf8(bytes.to_vec()).ok();
+        // A credential written elsewhere may have no blob: no key.
+        let key = (!c.CredentialBlob.is_null() && c.CredentialBlobSize > 0)
+            .then(|| std::slice::from_raw_parts(c.CredentialBlob, c.CredentialBlobSize as usize))
+            .and_then(|bytes| String::from_utf8(bytes.to_vec()).ok());
         CredFree(cred as *const _);
         key
     }
@@ -229,10 +232,10 @@ fn ensure_brain(settings: &Settings, ui: &dyn Fn(ToUi)) -> Result<Option<Brain>,
     ui(ToUi::Status("Starting the brain".into()));
     let mut cmd = Command::new(python);
     cmd.args(args);
-    if let Some(env) = app::key_env(&settings.model)
-        && let Some(key) = read_key(env)
-    {
-        cmd.env(env, key);
+    for env in app::brain_key_envs(&settings.model) {
+        if let Some(key) = read_key(env) {
+            cmd.env(env, key);
+        }
     }
     use std::os::windows::process::CommandExt;
     const CREATE_NO_WINDOW: u32 = 0x0800_0000;
@@ -576,14 +579,32 @@ fn record(stop: Arc<AtomicBool>, sink: Sender<ToWorker>) -> Result<(), String> {
     Ok(())
 }
 
-/// Remember the app in front, unless it is one of Freefall's own windows.
+/// Remember the app in front, unless it is one of Freefall's own windows or
+/// the shell (a tray click puts the taskbar in front).
 fn note_front(ui: &mut Ui) {
-    // SAFETY: plain window queries.
-    let h = unsafe { GetForegroundWindow() };
+    // SAFETY: a plain query.
+    note_window(ui, unsafe { GetForegroundWindow() });
+}
+
+fn note_window(ui: &mut Ui, h: HWND) {
     let own = [ui.main, ui.confirm, ui.overlay];
-    if !h.0.is_null() && !own.contains(&h) && unsafe { GetAncestor(h, GA_ROOTOWNER) } != ui.main {
+    let mut buf = [0u16; 256];
+    // SAFETY: plain window queries; a stale handle gives an empty class.
+    let n = unsafe { GetClassNameW(h, &mut buf) }.max(0) as usize;
+    let class = String::from_utf16_lossy(&buf[..n]);
+    if !h.0.is_null()
+        && !own.contains(&h)
+        && unsafe { GetAncestor(h, GA_ROOTOWNER) } != ui.main
+        && !app::shell_surface(&class)
+    {
         ui.front = Some(h.0 as isize);
     }
+}
+
+/// Follows the app in front as the person switches, so the app they were
+/// in is known when they click the tray icon or press the talk keys.
+extern "system" fn on_foreground(_: HWINEVENTHOOK, _: u32, h: HWND, _: i32, _: i32, _: u32, _: u32) {
+    with_ui(|ui| note_window(ui, h));
 }
 
 fn talk_start(ui: &mut Ui) {
@@ -750,20 +771,7 @@ fn build_main(h: HWND, s: &Settings, talk_keys: &str) {
         [12, 64, 452, 200],
         ID_MODE,
     );
-    for (i, m) in app::modes(s.drive_allowed).into_iter().enumerate() {
-        // SAFETY: a combo box of ours; the strings are copied.
-        unsafe {
-            SendMessageW(
-                combo,
-                CB_ADDSTRING,
-                Some(WPARAM(0)),
-                Some(LPARAM(wide(app::mode_name(m)).as_ptr() as isize)),
-            );
-            if m == s.mode {
-                SendMessageW(combo, CB_SETCURSEL, Some(WPARAM(i)), None);
-            }
-        }
-    }
+    fill_modes(combo, s);
     control(
         h,
         w!("STATIC"),
@@ -873,34 +881,53 @@ fn build_main(h: HWND, s: &Settings, talk_keys: &str) {
     );
 }
 
+/// The modes the settings allow, with the current one selected.
+fn fill_modes(combo: HWND, s: &Settings) {
+    // SAFETY: a combo box of ours; the strings are copied.
+    unsafe {
+        SendMessageW(combo, CB_RESETCONTENT, None, None);
+        for (i, m) in app::modes(s.drive_allowed).into_iter().enumerate() {
+            SendMessageW(
+                combo,
+                CB_ADDSTRING,
+                Some(WPARAM(0)),
+                Some(LPARAM(wide(app::mode_name(m)).as_ptr() as isize)),
+            );
+            if m == s.mode {
+                SendMessageW(combo, CB_SETCURSEL, Some(WPARAM(i)), None);
+            }
+        }
+    }
+}
+
 fn save_from_window(ui: &mut Ui) {
     let model = get_text(ui.main, ID_MODEL).trim().to_string();
-    let key = get_text(ui.main, ID_KEY);
+    let key = get_text(ui.main, ID_KEY).trim().to_string();
     // SAFETY: a check box of ours.
-    let drive = unsafe { SendMessageW(item(ui.main, ID_DRIVE), BM_GETCHECK, None, None) }.0 == 1;
+    let mut drive = unsafe { SendMessageW(item(ui.main, ID_DRIVE), BM_GETCHECK, None, None) }.0 == 1;
     if drive && !ui.settings.drive_allowed {
-        let ok = message_box(
+        drive = message_box(
             ui.main,
             "Drive mode uses your real mouse and keyboard, like a person. Touching the mouse or keyboard takes over, and Esc twice stops everything. Allow it?",
             MB_YESNO | MB_ICONWARNING,
         ) == IDYES;
-        if !ok {
+        if !drive {
             // SAFETY: a check box of ours.
             unsafe { SendMessageW(item(ui.main, ID_DRIVE), BM_SETCHECK, Some(WPARAM(0)), None) };
-            return;
         }
     }
+    // A key that cannot be saved is said; the other settings are still saved.
     if !key.is_empty() {
-        let Some(env) = app::key_env(&model) else {
-            append_history(ui.main, "This model needs no key; the key was not saved.");
-            return;
-        };
-        if let Err(e) = write_key(env, &key) {
-            append_history(ui.main, &e);
-            return;
+        match app::key_env(&model) {
+            None => append_history(ui.main, "This model needs no key; the key was not saved."),
+            Some(env) => match write_key(env, &key) {
+                Ok(()) => {
+                    set_text(ui.main, ID_KEY, "");
+                    append_history(ui.main, &format!("Key saved as {env} in Credential Manager."));
+                }
+                Err(e) => append_history(ui.main, &e),
+            },
         }
-        set_text(ui.main, ID_KEY, "");
-        append_history(ui.main, &format!("Key saved as {env} in Credential Manager."));
     }
     let mut s = ui.settings.clone();
     s.model = if model.is_empty() {
@@ -919,6 +946,7 @@ fn save_from_window(ui: &mut Ui) {
         s.mode = Mode::Background;
     }
     save_settings(&s);
+    fill_modes(item(ui.main, ID_MODE), &s);
     ui.settings = s.clone();
     let _ = ui.worker.send(ToWorker::Reconfigure(s));
     append_history(ui.main, "Saved. The next ask uses these settings.");
@@ -1556,6 +1584,18 @@ fn run_inner() -> Result<(), String> {
             point: None,
         })
     });
+    // SAFETY: an out-of-context hook, called on this thread by its message loop.
+    let foreground = unsafe {
+        SetWinEventHook(
+            EVENT_SYSTEM_FOREGROUND,
+            EVENT_SYSTEM_FOREGROUND,
+            None,
+            Some(on_foreground),
+            0,
+            0,
+            WINEVENT_OUTOFCONTEXT | WINEVENT_SKIPOWNPROCESS,
+        )
+    };
     // SAFETY: our icon on our window; the message loop owns the thread.
     unsafe {
         let mut nid = NOTIFYICONDATAW {
@@ -1580,6 +1620,8 @@ fn run_inner() -> Result<(), String> {
             DispatchMessageW(&msg);
         }
     }
+    // SAFETY: the hook set above (a null one is refused harmlessly).
+    let _ = unsafe { UnhookWinEvent(foreground) };
     // Quit was sent on WM_DESTROY: wait for the worker to stop the brain it started.
     let _ = worker_thread.join();
     Ok(())

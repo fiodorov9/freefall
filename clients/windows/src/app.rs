@@ -335,6 +335,32 @@ pub fn key_env(model: &str) -> Option<&'static str> {
     }
 }
 
+/// The saved keys handed to the brain this app starts: the model's, and an
+/// OpenAI key for push-to-talk speech, as the Mac app does
+/// (BrainLaunch.brainKeyAccounts).
+pub fn brain_key_envs(model: &str) -> Vec<&'static str> {
+    let mut envs: Vec<&'static str> = key_env(model).into_iter().collect();
+    if !envs.contains(&"OPENAI_API_KEY") {
+        envs.push("OPENAI_API_KEY");
+    }
+    envs
+}
+
+/// Taskbars, the notification area, the desktop and Start/Search: never the
+/// app a task is about (a tray click puts the taskbar in front).
+pub fn shell_surface(class: &str) -> bool {
+    matches!(
+        class,
+        "Shell_TrayWnd"
+            | "Shell_SecondaryTrayWnd"
+            | "NotifyIconOverflowWindow"
+            | "TopLevelWindowForOverflowXamlIsland"
+            | "Progman"
+            | "WorkerW"
+            | "Windows.UI.Core.CoreWindow"
+    )
+}
+
 /// The modes the window offers; Drive only after the person allowed it.
 pub fn modes(drive_allowed: bool) -> Vec<Mode> {
     let mut m = vec![Mode::Background, Mode::DryRun, Mode::Guide];
@@ -355,6 +381,38 @@ pub fn mode_name(m: Mode) -> &'static str {
 
 #[cfg(test)]
 mod tests {
+
+    #[test]
+    fn the_brain_gets_the_models_key_and_an_openai_key_for_speech() {
+        assert_eq!(
+            brain_key_envs("gemini:gemini-3.5-flash"),
+            ["GEMINI_API_KEY", "OPENAI_API_KEY"]
+        );
+        assert_eq!(brain_key_envs("openai:gpt-6"), ["OPENAI_API_KEY"]);
+        assert_eq!(brain_key_envs("fake:demo"), ["OPENAI_API_KEY"]);
+    }
+
+    #[test]
+    fn the_taskbar_and_desktop_are_never_the_front_app() {
+        for class in [
+            "Shell_TrayWnd",
+            "Shell_SecondaryTrayWnd",
+            "Progman",
+            "WorkerW",
+            "Windows.UI.Core.CoreWindow",
+        ] {
+            assert!(shell_surface(class), "{class}");
+        }
+        for class in [
+            "Notepad",
+            "ApplicationFrameWindow",
+            "Chrome_WidgetWin_1",
+            "CabinetWClass",
+        ] {
+            assert!(!shell_surface(class), "{class}");
+        }
+    }
+
     use super::*;
     use freefall_client_core::protocol::{ErrorEvent, LabelUpdated, Say, TaskUpdated};
 
