@@ -50,6 +50,19 @@ pub fn disclosure(a: &Args) -> String {
     )
 }
 
+/// Said before the first frame when the Private-mode app runs as
+/// administrator and this client does not. Windows then shows Freefall the
+/// app's windows but blocks reading its controls and sending it input, and
+/// Esc twice may not reach Freefall while it has focus.
+pub fn elevation_note(name: &str, target_elevated: Option<bool>, client_elevated: Option<bool>) -> Option<String> {
+    (target_elevated == Some(true) && client_elevated != Some(true)).then(|| {
+        format!(
+            "{name} runs as administrator and Freefall does not, so Windows lets Freefall see its windows \
+             but not read its controls or act in it, and Esc twice may not reach Freefall while {name} has focus."
+        )
+    })
+}
+
 /// The binary: `--fake` runs the fake backends on any OS; otherwise the real
 /// Windows backends (Windows only).
 pub fn main() -> i32 {
@@ -76,6 +89,15 @@ pub fn main() -> i32 {
 fn real(a: &Args, output: impl FnMut(String)) -> Result<(), String> {
     win::init()?;
     let target = a.private.as_deref().map(win::find_target).transpose()?;
+    if let (Some(name), Some(t)) = (&a.private, target)
+        && let Some(note) = elevation_note(
+            name,
+            win::probe::elevated(t.pid),
+            win::probe::elevated(std::process::id()),
+        )
+    {
+        eprintln!("{note}");
+    }
     let backends = win::backends(target, a.mode == freefall_client_core::protocol::Mode::Background)?;
     let monitor = win::monitor::Monitor::start()?;
     let hooks = RunHooks {
@@ -111,6 +133,28 @@ mod tests {
         );
         let private = runner::parse_args(&["--private".to_string(), "notepad".to_string()]).unwrap();
         assert!(disclosure(&private).contains("only the windows of notepad"));
+    }
+
+    #[test]
+    fn an_app_running_as_administrator_is_named_before_the_first_frame() {
+        let note = elevation_note("Taskmgr", Some(true), Some(false)).unwrap();
+        assert!(note.contains("Taskmgr runs as administrator"), "{note}");
+        assert!(note.contains("Esc twice"), "{note}");
+        assert!(
+            elevation_note("Taskmgr", Some(true), None).is_some(),
+            "an unreadable own token counts as not elevated"
+        );
+        assert_eq!(
+            elevation_note("Taskmgr", Some(true), Some(true)),
+            None,
+            "both elevated: nothing is blocked"
+        );
+        assert_eq!(elevation_note("mspaint", Some(false), Some(false)), None);
+        assert_eq!(
+            elevation_note("mspaint", None, Some(false)),
+            None,
+            "unknown is not claimed"
+        );
     }
 
     #[test]

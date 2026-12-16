@@ -7,9 +7,10 @@ use std::ffi::c_void;
 use freefall_client_core::privacy::{ProcessProbe, WindowInfo};
 use windows::Win32::Foundation::{CloseHandle, FILETIME, HANDLE, HWND, LPARAM, RECT, WAIT_TIMEOUT};
 use windows::Win32::Graphics::Dwm::{DWMWA_CLOAKED, DWMWA_EXTENDED_FRAME_BOUNDS, DwmGetWindowAttribute};
+use windows::Win32::Security::{GetTokenInformation, TOKEN_ELEVATION, TOKEN_QUERY, TokenElevation};
 use windows::Win32::System::Threading::{
-    GetProcessTimes, OpenProcess, PROCESS_NAME_WIN32, PROCESS_QUERY_LIMITED_INFORMATION, PROCESS_SYNCHRONIZE,
-    QueryFullProcessImageNameW, WaitForSingleObject,
+    GetProcessTimes, OpenProcess, OpenProcessToken, PROCESS_NAME_WIN32, PROCESS_QUERY_LIMITED_INFORMATION,
+    PROCESS_SYNCHRONIZE, QueryFullProcessImageNameW, WaitForSingleObject,
 };
 use windows::Win32::UI::WindowsAndMessaging::{
     EnumChildWindows, EnumWindows, GWL_EXSTYLE, GetClassNameW, GetWindowLongPtrW, GetWindowRect,
@@ -79,6 +80,31 @@ pub fn image_path(pid: u32) -> Option<String> {
     // SAFETY: buf holds len u16s; len is updated to the written length.
     unsafe { QueryFullProcessImageNameW(p.0, PROCESS_NAME_WIN32, PWSTR(buf.as_mut_ptr()), &mut len) }.ok()?;
     Some(String::from_utf16_lossy(&buf[..len as usize]))
+}
+
+/// Whether a process runs elevated (as administrator); None when its token
+/// cannot be read. Windows keeps a non-elevated process from reading an
+/// elevated app's UI Automation tree or sending it input.
+pub fn elevated(pid: u32) -> Option<bool> {
+    let p = open(pid)?;
+    let mut token = HANDLE::default();
+    // SAFETY: a process handle we own; the token handle is closed below.
+    unsafe { OpenProcessToken(p.0, TOKEN_QUERY, &mut token) }.ok()?;
+    let token = Process(token);
+    let mut e = TOKEN_ELEVATION::default();
+    let mut len = 0u32;
+    // SAFETY: a TOKEN_ELEVATION-sized out buffer for TokenElevation.
+    unsafe {
+        GetTokenInformation(
+            token.0,
+            TokenElevation,
+            Some(&mut e as *mut TOKEN_ELEVATION as *mut c_void),
+            size_of::<TOKEN_ELEVATION>() as u32,
+            &mut len,
+        )
+    }
+    .ok()?;
+    Some(e.TokenIsElevated != 0)
 }
 
 pub fn hwnd(raw: isize) -> HWND {
@@ -213,6 +239,7 @@ mod tests {
         let t = start_time(me).expect("own start time");
         assert_eq!(start_time(me), Some(t), "the same instance answers the same time");
         assert!(image_path(me).unwrap().to_ascii_lowercase().ends_with(".exe"));
+        assert!(elevated(me).is_some(), "a process can read its own token");
 
         let mut child = std::process::Command::new("cmd")
             .args(["/C", "exit 0"])
