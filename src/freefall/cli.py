@@ -1568,6 +1568,7 @@ def exit_with_app(stdin=None) -> None:
     """Freefall.app keeps our stdin open; when the app goes away (even a crash
     or force quit) stdin closes and the brain it started exits with it, so a
     stale brain with old keys never outlives the app."""
+    import _thread
     import signal
     import threading
 
@@ -1579,6 +1580,10 @@ def exit_with_app(stdin=None) -> None:
                 pass
         except (OSError, ValueError):
             pass
+        # Like Ctrl+C, so serve's cleanup deletes the control endpoint: on
+        # Windows SIGTERM is TerminateProcess and leaves control-<port>.json.
+        _thread.interrupt_main()
+        time.sleep(5)  # still here: a stuck brain must not outlive the app
         os.kill(os.getpid(), signal.SIGTERM)
 
     threading.Thread(target=watch, name="exit-with-app", daemon=True).start()
