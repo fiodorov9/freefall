@@ -36,8 +36,9 @@ pub fn bundled_python(exe: &Path) -> Option<PathBuf> {
 pub fn command(python: &Path, addr: SocketAddr) -> Command {
     let mut cmd = Command::new(python);
     // -I: isolated, so user site-packages, PYTHONPATH and PYTHONUSERBASE
-    // cannot load code into the brain (as freefall-brain.cmd).
-    cmd.args(["-I", "-B", "-m", "freefall.cli", "serve", "--host"])
+    // cannot load code into the brain (as freefall-brain.cmd). -X utf8: a
+    // pipe gets the ANSI code page otherwise, and read_lines reads UTF-8.
+    cmd.args(["-I", "-B", "-X", "utf8", "-m", "freefall.cli", "serve", "--host"])
         .arg(addr.ip().to_string())
         .arg("--port")
         .arg(addr.port().to_string())
@@ -236,6 +237,8 @@ mod tests {
             [
                 "-I",
                 "-B",
+                "-X",
+                "utf8",
                 "-m",
                 "freefall.cli",
                 "serve",
