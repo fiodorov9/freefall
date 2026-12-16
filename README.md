@@ -6,6 +6,14 @@
   </picture>
 </h1>
 
+> **This fork is the Windows port.** Branch `windows-port` is upstream `main` plus the Windows pull requests not merged yet:
+> [#888](https://github.com/walidboulanouar/freefall/pull/888), [#891](https://github.com/walidboulanouar/freefall/pull/891),
+> [#893](https://github.com/walidboulanouar/freefall/pull/893), [#898](https://github.com/walidboulanouar/freefall/pull/898),
+> [#919](https://github.com/walidboulanouar/freefall/pull/919), [#930](https://github.com/walidboulanouar/freefall/pull/930)
+> (the Windows app `freefall-app`: tray, ask window, push to talk, Private mode, spoken replies, Guide drawing, Start menu entry).
+> Build and use it as in [clients/windows/README.md](clients/windows/README.md#the-app-freefall-app). Never yet tested here:
+> push to talk with a real microphone, Drive mode, displays scaled above 100%.
+
 <p align="center">
   <a href="https://github.com/walidboulanouar/freefall/actions/workflows/ci.yml"><img src="https://github.com/walidboulanouar/freefall/actions/workflows/ci.yml/badge.svg" alt="CI"></a>
   <a href="LICENSE"><img src="https://img.shields.io/badge/license-MIT-blue" alt="License: MIT"></a>
