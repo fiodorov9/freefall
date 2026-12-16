@@ -31,6 +31,7 @@ from typing import Protocol
 import httpx
 
 from ..config import Config, split_spec
+from ..platforms import THIS_COMPUTER
 from ..providers._http import _safe_error_text, client
 from .local_speech import LocalTranscription, is_local
 
@@ -237,7 +238,9 @@ def loopback_url(url: str) -> str:
     except ValueError:
         ok = False
     if not ok:
-        raise LocalURLError(f"local speech-to-text must listen on 127.0.0.1 (this Mac only), got host {u.host!r}")
+        raise LocalURLError(
+            f"local speech-to-text must listen on 127.0.0.1 ({THIS_COMPUTER} only), got host {u.host!r}"
+        )
     if u.userinfo:
         raise LocalURLError("local speech-to-text URL must not carry a user name or password")
     return str(u).rstrip("/")
