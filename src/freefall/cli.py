@@ -1640,23 +1640,24 @@ def cmd_serve(args):
         f"brain listening on ws://{args.host}:{args.port}/v1/session (provider={cfg.provider} decider={cfg.decider})",
         flush=True,
     )
+    # The watcher's interrupt is a KeyboardInterrupt that can land anywhere
+    # below, the port-in-use handler included: the outer try catches it.
     try:
-        # Inside the try: the watcher's interrupt is a KeyboardInterrupt, and
-        # a stdin the app already closed is seen at once.
-        if os.environ.get("FREEFALL_EXIT_WITH_APP") == "1":
-            exit_with_app()
-        asyncio.run(serve(args.host, args.port, cfg))
-    except OSError as exc:
-        # 48 on macOS, 98 on Linux; Windows sockets report WSAEADDRINUSE (10048).
-        if exc.errno in (errno.EADDRINUSE, getattr(errno, "WSAEADDRINUSE", None)):
-            check = f"netstat -ano | findstr :{args.port}" if sys.platform == "win32" else f"lsof -i :{args.port}"
-            print(
-                f"error: port {args.port} is already in use. Another brain may be running "
-                f"(check with: {check}), or pass --port.",
-                file=sys.stderr,
-            )
-            return 2
-        raise
+        try:
+            if os.environ.get("FREEFALL_EXIT_WITH_APP") == "1":
+                exit_with_app()
+            asyncio.run(serve(args.host, args.port, cfg))
+        except OSError as exc:
+            # 48 on macOS, 98 on Linux; Windows sockets report WSAEADDRINUSE (10048).
+            if exc.errno in (errno.EADDRINUSE, getattr(errno, "WSAEADDRINUSE", None)):
+                check = f"netstat -ano | findstr :{args.port}" if sys.platform == "win32" else f"lsof -i :{args.port}"
+                print(
+                    f"error: port {args.port} is already in use. Another brain may be running "
+                    f"(check with: {check}), or pass --port.",
+                    file=sys.stderr,
+                )
+                return 2
+            raise
     except KeyboardInterrupt:
         return 0
 

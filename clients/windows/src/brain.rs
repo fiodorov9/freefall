@@ -134,8 +134,9 @@ impl StartedBrain {
     /// Stop the brain and collect the rest of its output. Safe to repeat.
     fn stop(&mut self) {
         // A closed stdin makes the brain exit through its cleanup, which
-        // deletes ~/.freefall/control-<port>.json; kill only one that hangs
-        // (it measured 0.02 s; the brain's own 5 s fallback is for other apps).
+        // deletes ~/.freefall/control-<port>.json; kill only one that hangs.
+        // It took 0.02 s on Windows 11. The brain's own SIGTERM fallback comes
+        // 5 s after stdin closes, so for this client the kill below is first.
         drop(self.child.stdin.take());
         let until = Instant::now() + STOP_WAIT;
         while matches!(self.child.try_wait(), Ok(None)) && Instant::now() < until {
