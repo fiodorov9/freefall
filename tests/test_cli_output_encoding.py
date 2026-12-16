@@ -34,11 +34,13 @@ def test_a_note_and_a_home_the_output_cannot_encode_are_escaped(tmp_path, module
     assert "scrivi in \\u4e2d\\u6587" in text and "\\u540d\\u524d" in text
 
 
-def test_every_launcher_goes_through_entry():
-    # The freefall command, and the Linux AppImage's brain (AppRun).
+def test_the_freefall_command_and_the_appimage_brain_go_through_entry():
+    import re
     import tomllib
 
     root = Path(__file__).resolve().parents[1]
     scripts = tomllib.loads((root / "pyproject.toml").read_text(encoding="utf-8"))["project"]["scripts"]
     assert scripts["freefall"] == "freefall.cli:entry"
-    assert "sys.exit(entry())" in (root / "clients/linux/packaging/AppRun").read_text(encoding="utf-8")
+    app_run = (root / "clients/linux/packaging/AppRun").read_text(encoding="utf-8")
+    brain = re.search(r"^\s*exec .*freefall\.cli.*$", app_run, re.M).group(0)
+    assert "from freefall.cli import entry;" in brain and "sys.exit(entry())" in brain
