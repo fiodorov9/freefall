@@ -35,9 +35,12 @@ def test_utf16_config_from_windows_powershell_redirect(tmp_path, monkeypatch, en
     assert load_config(path).provider == "fake:demo"
 
 
-def test_truncated_utf16_config_is_rejected(tmp_path):
+# A file cut off by a full disk or a copy: in the middle of a character
+# (an odd length, not UTF-16) or between characters (TOML that does not end).
+@pytest.mark.parametrize("cut", [1, 6])
+def test_truncated_utf16_config_is_rejected(tmp_path, cut):
     path = tmp_path / "freefall.toml"
-    path.write_bytes('provider = "x"'.encode("utf-16") + b"\x00")
+    path.write_bytes('provider = "fake:demo"\n'.encode("utf-16")[:-cut])
     with pytest.raises(ConfigError, match="freefall.toml"):
         load_config(path)
 
