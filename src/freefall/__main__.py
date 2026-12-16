@@ -1,3 +1,3 @@
-from freefall.cli import main
+from freefall.cli import entry
 
-raise SystemExit(main())
+raise SystemExit(entry())

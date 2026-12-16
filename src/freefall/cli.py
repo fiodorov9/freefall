@@ -5,6 +5,7 @@ from __future__ import annotations
 import argparse
 import asyncio
 import errno
+import io
 import json
 import os
 import sys
@@ -1697,5 +1698,17 @@ def main(argv: list[str] | None = None) -> int:
         return 2
 
 
+def entry() -> int:
+    """The `freefall` command, `python -m freefall` and `-m freefall.cli` (the
+    MSI and the Mac app start the brain that way). Redirected output on
+    Windows uses the ANSI code page (cp1252 and the like): a character it lacks
+    (a path, a note, a model name) is written as an escape such as \\u4e2d
+    instead of stopping the command. main() leaves a caller's streams as they are."""
+    for stream in (sys.stdout, sys.stderr):
+        if isinstance(stream, io.TextIOWrapper):
+            stream.reconfigure(errors="backslashreplace")
+    return main()
+
+
 if __name__ == "__main__":
-    sys.exit(main())
+    sys.exit(entry())
