@@ -254,6 +254,26 @@ def test_a_brain_whose_app_goes_away_deletes_its_control_endpoint():
             brain.kill()
 
 
+def test_a_brain_whose_app_is_gone_at_start_exits_quietly(tmp_path):
+    import os
+    import subprocess
+    import sys
+
+    # The app's stdin is closed before serve starts listening: the watcher's
+    # interrupt must not escape as a traceback.
+    env = dict(os.environ, HOME=str(tmp_path), USERPROFILE=str(tmp_path), FREEFALL_EXIT_WITH_APP="1")
+    brain = subprocess.run(
+        [sys.executable, "-m", "freefall.cli", "serve", "--port", "0", "--provider", "fake:demo"],
+        env=env,
+        stdin=subprocess.DEVNULL,
+        capture_output=True,
+        text=True,
+        timeout=60,
+    )
+    assert brain.returncode == 0, brain.stderr
+    assert "Traceback" not in brain.stderr
+
+
 def test_serve_parser_accepts_provider_flags():
     args = build_parser().parse_args(["serve", "--port", "9999", "--provider", "fake:demo", "--decider", "local"])
     assert args.port == 9999 and args.provider == "fake:demo"

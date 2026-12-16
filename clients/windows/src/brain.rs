@@ -133,7 +133,8 @@ impl StartedBrain {
     /// Stop the brain and collect the rest of its output. Safe to repeat.
     fn stop(&mut self) {
         // A closed stdin makes the brain exit through its cleanup, which
-        // deletes ~/.freefall/control-<port>.json; kill only one that hangs.
+        // deletes ~/.freefall/control-<port>.json; kill only one that hangs
+        // (it measured 0.02 s; the brain's own 5 s fallback is for other apps).
         drop(self.child.stdin.take());
         let until = Instant::now() + STOP_WAIT;
         while matches!(self.child.try_wait(), Ok(None)) && Instant::now() < until {
@@ -373,7 +374,10 @@ mod tests {
         let addr = free_addr();
         let marker = std::env::temp_dir().join(format!("freefall-brain-cleanup-{}", addr.port()));
         let _ = std::fs::remove_file(&marker);
-        let mut cmd = Command::new(if cfg!(windows) { "python" } else { "python3" });
+        // CI sets FREEFALL_PYTHON; elsewhere the Python on PATH.
+        let python = std::env::var("FREEFALL_PYTHON")
+            .unwrap_or_else(|_| (if cfg!(windows) { "python" } else { "python3" }).into());
+        let mut cmd = Command::new(python);
         cmd.arg("-c")
             .arg(format!(
                 "import socket, sys, time; s = socket.socket(); s.bind(('127.0.0.1', {})); s.listen(); \

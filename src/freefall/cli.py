@@ -1613,8 +1613,6 @@ def cmd_serve(args):
     print(interpreter_line(), flush=True)
     for note in serve_notes(cfg):
         print(f"note: {note}", flush=True)
-    if os.environ.get("FREEFALL_EXIT_WITH_APP") == "1":
-        exit_with_app()
     from .audio import local_speech
 
     if local_speech.is_local(cfg.stt):
@@ -1638,6 +1636,10 @@ def cmd_serve(args):
         flush=True,
     )
     try:
+        # Inside the try: the watcher's interrupt is a KeyboardInterrupt, and
+        # a stdin the app already closed is seen at once.
+        if os.environ.get("FREEFALL_EXIT_WITH_APP") == "1":
+            exit_with_app()
         asyncio.run(serve(args.host, args.port, cfg))
     except OSError as exc:
         # 48 on macOS, 98 on Linux; Windows sockets report WSAEADDRINUSE (10048).
