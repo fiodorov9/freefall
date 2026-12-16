@@ -12,7 +12,9 @@ freefall-windows --fake ...      # fake backends, any OS: nothing captured or to
 
 Dry-run is the default. Full screen is the default capture scope; `--private
 APP` (the executable name, e.g. `notepad`) binds the session to the topmost
-running instance of that app (pid plus process creation time). The client
+running instance of that app (pid plus process creation time). The taskbar
+and the desktop are never part of an app, so `--private explorer` binds a File
+Explorer window and shares neither. The client
 prints what it shares before the first frame, and Windows draws its yellow
 capture border around it while the run lasts. Esc twice stops everything.
 

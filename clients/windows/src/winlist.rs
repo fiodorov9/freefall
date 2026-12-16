@@ -62,6 +62,13 @@ pub const FRAME_HOST_CLASS: &str = "ApplicationFrameWindow";
 pub const CORE_WINDOW_CLASS: &str = "Windows.UI.Core.CoreWindow";
 /// The process that draws every Store app frame.
 pub const FRAME_HOST_IMAGE: &str = "ApplicationFrameHost.exe";
+/// The desktop shell's own surfaces: taskbars, and the desktop with its
+/// icons and wallpaper. explorer.exe draws them, often in the same process
+/// as File Explorer windows, and the taskbar is always on top. They are never
+/// an app's window, so `--private explorer` binds a File Explorer window and
+/// no Private frame or element table shows the desktop or the taskbar's list
+/// of other running apps.
+pub const SHELL_CLASSES: [&str; 4] = ["Shell_TrayWnd", "Shell_SecondaryTrayWnd", "Progman", "WorkerW"];
 
 /// The image path names the Store frame host (any folder, any case).
 pub fn is_frame_host_image(image_path: &str) -> bool {
@@ -108,10 +115,11 @@ impl RawWindow {
 
 /// Visible windows (not cloaked, not minimized) with their owning app
 /// instance; windows whose process start time cannot be read are left out
-/// (they can never match a binding). Order kept: topmost first.
+/// (they can never match a binding), and so are the shell's surfaces
+/// ([`SHELL_CLASSES`]). Order kept: topmost first.
 pub fn window_infos(raws: &[RawWindow], start_time: &dyn Fn(u32) -> Option<u64>) -> Vec<(isize, WindowInfo)> {
     raws.iter()
-        .filter(|w| w.visible)
+        .filter(|w| w.visible && !SHELL_CLASSES.contains(&w.class.as_str()))
         .filter_map(|w| {
             let (pid, _) = owner(w);
             let start_time = start_time(pid)?;
@@ -357,6 +365,49 @@ mod tests {
         };
         assert_eq!(find_target(&list, "notepad", &image).unwrap(), a);
         assert!(find_target(&list, "word", &image).is_err());
+    }
+
+    #[test]
+    fn the_taskbar_and_desktop_never_belong_to_an_app() {
+        // Seen on Windows 11: the shell (pid 10) draws the always-on-top
+        // taskbar and the desktop; File Explorer (pid 20) is below the taskbar.
+        let shell = |class: &str, bounds| RawWindow {
+            class: class.into(),
+            ..raw(1, 10, bounds)
+        };
+        let explorer = RawWindow {
+            class: "CabinetWClass".into(),
+            ..raw(2, 20, [673, 0, 1798, 634])
+        };
+        let mut raws = vec![
+            shell("Shell_TrayWnd", [0, 0, 48, 1080]),
+            explorer,
+            shell("Shell_SecondaryTrayWnd", [1920, 1040, 3840, 1080]),
+            shell("WorkerW", [0, 0, 1920, 1080]),
+            shell("Progman", [0, 0, 1920, 1080]),
+        ];
+        for (i, w) in raws.iter_mut().enumerate() {
+            w.hwnd = i as isize + 1;
+        }
+        let list = window_infos(&raws, &|pid| Some(pid as u64));
+        assert_eq!(list.iter().map(|(h, _)| *h).collect::<Vec<_>>(), [2], "{list:?}");
+        let image = |_| Some(r"C:\Windows\explorer.exe".to_string());
+        let target = find_target(&list, "explorer", &image).unwrap();
+        assert_eq!(target.pid, 20, "the File Explorer window, not the taskbar");
+        // Even when File Explorer runs in the shell's own process, only its
+        // own window is captured and read.
+        let same = window_infos(
+            &raws
+                .iter()
+                .map(|w| RawWindow { pid: 10, ..w.clone() })
+                .collect::<Vec<_>>(),
+            &|pid| Some(pid as u64),
+        );
+        let shell_binding = TargetBinding {
+            pid: 10,
+            start_time: 10,
+        };
+        assert_eq!(paint_order(&same, shell_binding), [(2, [673.0, 0.0, 1125.0, 634.0])]);
     }
 }
 
