@@ -9,7 +9,7 @@ from PIL import Image
 
 import pytest
 
-from ws_test_server import socket_dir, ws_connection
+from ws_test_server import APP_OWNER_TOKEN, socket_dir, ws_connection
 
 from freefall.cli import (
     app_selection,
@@ -280,10 +280,17 @@ def test_demo_runs_end_to_end_in_dry_run():
 
 @asynccontextmanager
 async def _session(cfg, mode):
-    hub = Hub(cfg)
+    hub = Hub(cfg, owner_token=APP_OWNER_TOKEN)  # the app that started the brain
     with socket_dir() as tmp:
         async with ws_connection(hub.websocket, tmp + "/ws") as ws:
-            await _send(ws, "session.create", mode=mode, modes=["dry-run", "background", "drive"], drive_consent=True)
+            await _send(
+                ws,
+                "session.create",
+                mode=mode,
+                modes=["dry-run", "background", "drive"],
+                drive_consent=True,
+                owner_token=APP_OWNER_TOKEN,
+            )
             await ws.send(_frame())
             async with asyncio.timeout(5):
                 while not hub.sessions:

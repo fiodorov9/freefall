@@ -1069,10 +1069,15 @@ def cmd_run(args) -> int:
         cfg.dry_run = False
         if not args.yes_live:
             print("LIVE mode moves your mouse and types on this computer. Esc twice stops it.")
+            from .safety.terminal import ask_line
+
             try:
-                answer = input("Type 'live' to continue: ")
+                answer = ask_line("Type 'live' to continue: ")
             except EOFError:
                 print("aborted: no terminal to type the confirmation in; use --yes-live to skip it")
+                return 2
+            except Exception as exc:  # the flush failed: never read keys typed earlier
+                print(f"aborted: could not clear the keys typed before the prompt ({exc})")
                 return 2
             if answer.strip() != "live":
                 print("aborted")

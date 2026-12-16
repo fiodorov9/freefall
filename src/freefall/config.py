@@ -78,11 +78,16 @@ CWD_CONFIG_UNTRUSTED = frozenset(
         "keys",
         "key_envs",
         "decider",
+        # Which other providers and deciders an MCP caller or a client may
+        # pick (safety/egress.py).
+        "allowed_providers",
+        "allowed_deciders",
         "risk_check",
         "risk_threshold",
         "risk_timeout_s",
         "risk_fast_path",
         "confirmations",
+        "drive_allowed",
         "pointer",
         "dexter_url",
         "dexter_allow_cleartext",
@@ -207,9 +212,20 @@ class Config:
     # False: every mutating command waits for the decider.
     risk_fast_path: bool = True
     # Ask before irreversible, high-risk actions (send, delete, pay,
-    # credentials). False: never ask; deny rules still apply. A client can
-    # turn it off per session (session.create `confirmations: false`).
+    # credentials). False: never ask; deny rules still apply. Only the app
+    # that started this brain can turn it off per session (session.create
+    # `confirmations: false`); other clients can only turn it on.
     confirmations: bool = True
+    # Providers and deciders an MCP caller (freefall_run_task) or the client's
+    # live.start may choose besides `provider`, `decider` and `live_provider`
+    # (safety/egress.py). Local ones are always allowed. An entry without a
+    # model ("openrouter") allows any model of that vendor.
+    allowed_providers: list[str] = field(default_factory=list)
+    allowed_deciders: list[str] = field(default_factory=list)
+    # Drive mode (real mouse and keyboard) for clients other than the app
+    # that started this brain. Off: their drive_consent is ignored. The app
+    # that started the brain sets it per session (public #958).
+    drive_allowed: bool = False
 
     # pointer lane: the planner writes `point "Click the Apply button"` and a
     # pointer model does the mouse work. Off unless set. FREEFALL_POINTER and

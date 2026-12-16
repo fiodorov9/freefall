@@ -84,14 +84,31 @@ public enum BrainLaunch {
     /// where its key came from, plus the exit-with-app switch: the brain quits
     /// when the app closes its stdin, so a crashed app never leaves a brain
     /// with stale keys behind.
-    public static func childEnvironment(base: [String: String], keys: [String: String]) -> [String: String] {
+    public static func childEnvironment(base: [String: String], keys: [String: String],
+                                        ownerToken: String? = nil) -> [String: String] {
         var env = base
+        env.removeValue(forKey: ownerTokenEnv)  // only the token made for this launch
         let given = keys.filter { !$0.value.isEmpty }
         for (k, v) in given { env[k] = v }
+        if let ownerToken { env[ownerTokenEnv] = ownerToken }
         env["FREEFALL_APP_KEYS"] = given.keys.sorted().joined(separator: ",")
         env["FREEFALL_EXIT_WITH_APP"] = "1"
         env["PYTHONUNBUFFERED"] = "1"
         return env
+    }
+
+    /// The brain reads its owner token from here once at start and removes
+    /// it from its environment (public #958).
+    public static let ownerTokenEnv = "FREEFALL_OWNER_TOKEN"
+
+    /// A fresh owner token for each brain the app starts: 32 random bytes
+    /// as hex. The app sends it in session.create so the brain knows the
+    /// session is the app that started it, the only client whose Drive
+    /// consent, confirmations and Live provider count as the user's
+    /// settings. Kept in memory only: never in arguments, files or logs.
+    public static func newOwnerToken() -> String {
+        var rng = SystemRandomNumberGenerator()  // the system CSPRNG
+        return (0..<32).map { _ in String(format: "%02x", UInt8.random(in: 0...255, using: &rng)) }.joined()
     }
 
     /// In-memory fingerprint of the keys a brain was started with, so a

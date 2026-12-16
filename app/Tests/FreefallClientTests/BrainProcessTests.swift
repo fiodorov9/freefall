@@ -156,6 +156,25 @@ import Testing
         b.stop()
     }
 
+    @Test(.enabled(if: BrainProcessTests.hasVenv)) func ownerTokenGoesOnlyToTheBrainWeStarted() throws {
+        let b = repoBrain("owner")
+        let port = freePort()
+        #expect(b.start(host: "127.0.0.1", port: port, providerSpec: "fake:demo", keys: [:]) == .started,
+                "log: \(b.logTail())")
+        let ours = try #require(URL(string: "ws://127.0.0.1:\(port)/v1/session"))
+        let token = try #require(b.ownerToken(for: ours))
+        #expect(token.count == 64)
+        #expect(b.ownerToken(for: try #require(URL(string: "ws://localhost:\(port)/v1/session"))) == token)
+        // Never for a remote brain or another port, never in argv or the log.
+        #expect(b.ownerToken(for: try #require(URL(string: "ws://brain.example.com:\(port)/v1/session"))) == nil)
+        #expect(b.ownerToken(for: try #require(URL(string: "ws://127.0.0.1:\(port + 1)/v1/session"))) == nil)
+        let pid = try #require(b.process?.processIdentifier)
+        #expect(!arguments(of: pid).joined(separator: " ").contains(token))
+        #expect(!b.logTail().contains(token))
+        b.stop()
+        #expect(b.ownerToken(for: ours) == nil)  // the next brain gets a new one
+    }
+
     @Test(.enabled(if: BrainProcessTests.hasVenv)) func changedKeyRestartsOurBrain() throws {
         let b = repoBrain("restart")
         let port = freePort()

@@ -20,7 +20,7 @@ from freefall.safety.gate import SafetyGate
 from freefall.server import Hub
 from freefall.server.session import HEADER
 from brain_host import as_brain_host
-from ws_test_server import socket_dir, ws_connection
+from ws_test_server import APP_OWNER_TOKEN, socket_dir, ws_connection
 
 
 # ------------------------------------------------------------------ grammar
@@ -314,7 +314,7 @@ async def client(mode="dry-run", **cfg):
     # A real provider and decider spec with no key set: instant commands must
     # not need either.
     config = Config(**{"provider": "openai:gpt-6-luna", "decider": "openai:gpt-6-luna", "stt": "fake:search", **cfg})
-    hub = Hub(config)
+    hub = Hub(config, owner_token=APP_OWNER_TOKEN)  # the app that started the brain
     with socket_dir() as tmp:
         async with ws_connection(hub.websocket, tmp + "/ws") as ws:
             await send(
@@ -323,6 +323,7 @@ async def client(mode="dry-run", **cfg):
                 mode=mode,
                 modes=["dry-run", "background", "drive"],
                 drive_consent=True,
+                owner_token=APP_OWNER_TOKEN,
                 displays=[dict(id=7, width_pt=64, height_pt=48, scale=2, origin=[100, 50])],
             )
             await until(ws, "computer.label.updated", label="Listening")

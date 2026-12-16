@@ -702,6 +702,7 @@ final class AppState: ObservableObject {
         session?.close()
         var cfg = SessionConfig()
         cfg.brainURL = url
+        cfg.ownerToken = brain.ownerToken(for: url)  // only the brain this app started
         cfg.mode = effectiveMode
         cfg.driveConsent = driveConsent
         cfg.captureMode = captureMode

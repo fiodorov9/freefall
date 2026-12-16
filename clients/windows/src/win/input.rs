@@ -23,7 +23,7 @@ use windows::Win32::UI::WindowsAndMessaging::{
     PostMessageW, SM_CXVIRTUALSCREEN, SM_CYVIRTUALSCREEN, SM_XVIRTUALSCREEN, SM_YVIRTUALSCREEN, WindowFromPoint,
 };
 
-use super::probe;
+use super::{monitor, probe};
 use crate::background::{self, Msg};
 use crate::keys::{self, EXTRA_INFO, Record};
 use crate::winlist;
@@ -243,6 +243,17 @@ impl WinInput {
             )?;
         }
         let (screen, layout) = screen_and_layout();
+        // Checked again before each typed character after the first (#939
+        // review): Esc, a takeover, a held modifier or another window in
+        // front stops the line within one pause.
+        let user_input = monitor::user_input_count;
+        // SAFETY: GetAsyncKeyState only reads key state.
+        let modifiers =
+            |held: &Held| keys::modifier_guard(&|vk| unsafe { GetAsyncKeyState(vk as i32) } < 0, &keys::held_vks(held));
+        // SAFETY: a plain read.
+        let front = || unsafe { GetForegroundWindow() }.0 as isize;
+        let on_target = |w: isize| target.is_none_or(|t| owned_by(HWND(w as *mut _), t));
+        let mut watch = keys::TypingWatch::new(&user_input, &modifiers, &front, &on_target);
         keys::drive(
             events,
             screen,
@@ -250,6 +261,10 @@ impl WinInput {
             &mut self.held,
             &mut send,
             &mut |ms| std::thread::sleep(Duration::from_millis(ms)),
+            &mut |ms, held| {
+                std::thread::sleep(Duration::from_millis(ms));
+                watch.check(held)
+            },
         )?;
         Ok("hid-events")
     }

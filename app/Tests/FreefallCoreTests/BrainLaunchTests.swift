@@ -35,6 +35,18 @@ import Testing
         #expect(BrainLaunch.childEnvironment(base: [:], keys: [:])["FREEFALL_APP_KEYS"] == "")
     }
 
+    @Test func ownerTokenIsFreshAndOnlyInTheChildEnvironment() {
+        let a = BrainLaunch.newOwnerToken(), b = BrainLaunch.newOwnerToken()
+        #expect(a.count == 64 && b.count == 64 && a != b)
+        #expect(a.allSatisfy { $0.isHexDigit })
+        let env = BrainLaunch.childEnvironment(base: ["PATH": "/usr/bin"], keys: [:], ownerToken: a)
+        #expect(env[BrainLaunch.ownerTokenEnv] == a)
+        // A token inherited from the app's own environment never reaches a brain.
+        let stale = BrainLaunch.childEnvironment(base: [BrainLaunch.ownerTokenEnv: b], keys: [:])
+        #expect(stale[BrainLaunch.ownerTokenEnv] == nil)
+        #expect(BrainLaunch.childEnvironment(base: [BrainLaunch.ownerTokenEnv: b], keys: [:], ownerToken: a)[BrainLaunch.ownerTokenEnv] == a)
+    }
+
     @Test func keyFingerprintChangesWithTheKey() {
         let a = BrainLaunch.fingerprint(["OPENROUTER_API_KEY": "one"])
         #expect(a == BrainLaunch.fingerprint(["OPENROUTER_API_KEY": "one", "OPENAI_API_KEY": ""]))

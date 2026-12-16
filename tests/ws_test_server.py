@@ -47,3 +47,9 @@ async def ws_connection(handler, path, uri="ws://localhost/v1/session"):
     async with ws_endpoint(handler, path) as connect_to:
         async with connect_to(uri) as ws:
             yield ws
+
+
+# The owner token the app hands to the brain it starts (public #958): test
+# clients that stand for the app present it, so they may set Drive consent,
+# turn confirmations off and pick the Live provider.
+APP_OWNER_TOKEN = "test-owner-token-" + "0" * 32

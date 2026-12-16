@@ -41,10 +41,33 @@ def socket_path(port):
     return directory / f"control-{port}.sock"
 
 
+# The app that starts this brain puts a fresh random token here (public
+# #958). Read once and removed from the environment, so programs the brain
+# starts never inherit it; never logged, never written anywhere.
+OWNER_TOKEN_ENV = "FREEFALL_OWNER_TOKEN"
+
+
+def take_owner_token() -> str | None:
+    token = os.environ.pop(OWNER_TOKEN_ENV, None)
+    return token if token and len(token) >= 32 else None
+
+
 class Hub:
-    def __init__(self, cfg):
+    def __init__(self, cfg, owner_token=None):
         self.cfg = cfg
         self.sessions = set()
+        # A session that presents this token in session.create is the app
+        # that started the brain: it may set the user's settings (Drive,
+        # confirmations, the Live provider). Every other session can only
+        # make them stricter than the brain's own config.
+        self._owner_token = owner_token
+
+    def is_owner(self, data) -> bool:
+        presented = data.pop("owner_token", None)
+        token = self._owner_token
+        if token is None or not isinstance(presented, str):
+            return False
+        return hmac.compare_digest(presented.encode(), token.encode())
 
     async def websocket(self, ws):
         if ws.request.path != "/v1/session":
@@ -61,6 +84,7 @@ class Hub:
                 raise ValueError
             if first["type"] != "session.create":
                 raise ValueError
+            s.owner = self.is_owner(first["data"])  # pops the token before anything sees the data
             await s.create(first["data"])
             self.sessions.add(s)
             async for msg in ws:
@@ -181,7 +205,7 @@ def ws_logger() -> logging.Logger:
 
 
 async def serve(host, port, cfg):
-    hub = Hub(cfg)
+    hub = Hub(cfg, owner_token=take_owner_token())
     path = socket_path(port)
     async with listen(hub.websocket, host, port, max_size=8 << 20, origins=[None], logger=ws_logger()):
         if sys.platform == "win32":

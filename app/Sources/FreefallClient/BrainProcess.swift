@@ -23,6 +23,11 @@ public final class BrainProcess {
     public private(set) var lastCommand: BrainLaunch.Command?
     private(set) var keysPrint: Int?
     private var stdinPipe: Pipe?
+    /// The owner token of the brain this object started, and where it
+    /// listens (public #958). Behind a lock: start() runs on `queue` and can
+    /// take seconds, while sessions read the token on the main thread.
+    private let tokenLock = NSLock()
+    private var owner: (token: String, host: String, port: Int)?
     public var startTimeout: TimeInterval = 25
     /// Overrides for tests; the app uses the defaults.
     public var install: BrainLaunch.Install? = BrainProcess.readInstall()
@@ -63,6 +68,23 @@ public final class BrainProcess {
     public init() {}
 
     public var running: Bool { process?.isRunning == true }
+
+    /// The owner token for a session to `brainURL`, only when that is the
+    /// brain this object started and it still runs; never for a remote brain
+    /// or one someone else started.
+    public func ownerToken(for brainURL: URL) -> String? {
+        guard running, let ep = BrainLaunch.localEndpoint(brainURL.absoluteString) else { return nil }
+        tokenLock.lock()
+        defer { tokenLock.unlock() }
+        guard let o = owner, o.host == ep.host, o.port == ep.port else { return nil }
+        return o.token
+    }
+
+    private func setOwner(_ value: (token: String, host: String, port: Int)?) {
+        tokenLock.lock()
+        owner = value
+        tokenLock.unlock()
+    }
 
     /// True when something accepts TCP connections on host:port.
     public static func listening(host: String, port: Int) -> Bool {
@@ -123,7 +145,8 @@ public final class BrainProcess {
         let p = Process()
         p.executableURL = URL(fileURLWithPath: cmd.executable)
         p.arguments = cmd.arguments
-        p.environment = BrainLaunch.childEnvironment(base: baseEnvironment, keys: keys)
+        let token = BrainLaunch.newOwnerToken()
+        p.environment = BrainLaunch.childEnvironment(base: baseEnvironment, keys: keys, ownerToken: token)
         let log = logURL
         // Owner-only log (0600): it never holds keys, but it holds what the brain said.
         FileManager.default.createFile(atPath: log.path, contents: nil, attributes: [.posixPermissions: 0o600])
@@ -139,6 +162,7 @@ public final class BrainProcess {
             return .failed("Could not start the brain (\(cmd.executable)): \(error.localizedDescription)")
         }
         process = p
+        setOwner((token, host, port))
         spec = providerSpec
         args = arguments
         keysPrint = BrainLaunch.fingerprint(keys)
@@ -177,6 +201,7 @@ public final class BrainProcess {
         try? stdinPipe?.fileHandleForWriting.close()
         stdinPipe = nil
         process = nil
+        setOwner(nil)
         spec = nil
         args = []
         keysPrint = nil

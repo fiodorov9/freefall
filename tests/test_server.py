@@ -10,7 +10,7 @@ from PIL import Image
 from mcp.shared.memory import create_connected_server_and_client_session
 
 from brain_host import as_brain_host
-from ws_test_server import socket_dir, ws_connection
+from ws_test_server import APP_OWNER_TOKEN, socket_dir, ws_connection
 
 from freefall.config import Config
 from freefall.mcp import build
@@ -50,7 +50,12 @@ async def until(ws, kind, **fields):
 
 @asynccontextmanager
 async def client(mode="dry-run", **create):
-    hub = Hub(Config(provider="fake", decider="fake", stt="fake:search"))
+    """A session from the app that started the brain (it presents the owner
+    token); pass owner_token=None for any other client."""
+    hub = Hub(Config(provider="fake", decider="fake", stt="fake:search"), owner_token=APP_OWNER_TOKEN)
+    create.setdefault("owner_token", APP_OWNER_TOKEN)
+    if create["owner_token"] is None:
+        del create["owner_token"]
     with socket_dir() as tmp:
         async with ws_connection(hub.websocket, tmp + "/ws") as ws:
             await send(

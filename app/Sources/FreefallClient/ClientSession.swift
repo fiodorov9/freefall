@@ -7,6 +7,11 @@ public struct SessionConfig {
     /// Background (acting, pointer untouched) by default; Dry-run on request.
     public var mode: InputMode = .background
     public var driveConsent = false
+    /// The owner token of the brain the app started (BrainProcess), sent in
+    /// session.create so that brain honors the user's Drive consent,
+    /// confirmations and Live provider. nil for any other brain: there the
+    /// brain's own settings decide and this client can only be stricter.
+    public var ownerToken: String?
     public var targetApp: String?
     /// `screen` (default): stream the whole display. `app`: Private mode.
     public var captureMode: CaptureMode = .defaultMode
@@ -301,6 +306,7 @@ public final class ClientSession {
         var data = (try? JSONValue.from(create)) ?? [:]
         if case .object(var o) = data {
             o["drive_consent"] = .bool(config.driveConsent)
+            if let token = config.ownerToken { o["owner_token"] = .string(token) }
             data = .object(o)
         }
         connection.send(Envelope(type: EventType.sessionCreate, ts: clock.now(), data: data))
