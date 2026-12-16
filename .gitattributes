@@ -1,0 +1,3 @@
+# Check out LF everywhere, also on Windows with core.autocrlf=true: ruff format
+# (line-ending = "lf") and the tests read files as they are in git.
+* text=auto eol=lf
