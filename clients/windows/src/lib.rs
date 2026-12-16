@@ -59,18 +59,19 @@ pub fn disclosure(a: &Args) -> String {
 }
 
 /// Said before the first frame when the Private-mode app runs as
-/// administrator and this client does not. Windows then shows Freefall the
+/// administrator and this client does not, or its own token cannot be read
+/// (then worded as a possibility). Windows then shows Freefall the
 /// app's windows but blocks reading its controls and sending it input, and
 /// Esc twice may not reach Freefall while it has focus.
 pub fn elevation_note(name: &str, target_elevated: Option<bool>, client_elevated: Option<bool>) -> Option<String> {
     (target_elevated == Some(true) && client_elevated != Some(true)).then(|| {
         // An unreadable own token is not claimed either way.
-        let freefall = match client_elevated {
-            Some(false) => "Freefall does not",
-            _ => "Freefall may not",
+        let (freefall, then) = match client_elevated {
+            Some(false) => ("Freefall does not", "so"),
+            _ => ("Freefall may not", "if so"),
         };
         format!(
-            "{name} runs as administrator and {freefall}, so Windows lets Freefall see its windows \
+            "{name} runs as administrator and {freefall}; {then} Windows lets Freefall see its windows \
              but not read its controls or act in it, and Esc twice may not reach Freefall while {name} has focus."
         )
     })
@@ -206,7 +207,7 @@ mod tests {
         assert!(note.contains("Esc twice"), "{note}");
         let unknown = elevation_note("Taskmgr", Some(true), None).unwrap();
         assert!(
-            unknown.contains("and Freefall may not,"),
+            unknown.contains("and Freefall may not; if so Windows"),
             "an unreadable own token is not claimed: {unknown}"
         );
         assert_eq!(
