@@ -760,6 +760,43 @@ mod tests {
     }
 
     #[test]
+    fn a_held_punctuation_key_goes_up_as_it_went_down_only_with_the_same_layout() {
+        // win/input.rs keeps the layout a held key went down with and lets
+        // it go with that one: another window's layout maps ';' elsewhere
+        // (here 'Z', as on Dvorak) or to a shifted key, which is dropped.
+        let us = |c: char| (c == ';').then_some(0x00BA);
+        let other = |c: char| (c == ';').then_some(0x005A);
+        let shifted = |c: char| (c == ';').then_some(0x01BC);
+        let mut held = Held::default();
+        let mut down = Vec::new();
+        drive(
+            &[PlannedEvent::KeyDown { key: ";".into() }],
+            SCREEN,
+            &us,
+            &mut held,
+            &mut |b| {
+                down.extend_from_slice(b);
+                b.len()
+            },
+            &mut |_| {},
+            &mut |_, _| Ok(()),
+        )
+        .unwrap();
+        let vk = |r: &[Record]| match r {
+            [Record::Key { vk, .. }] => Some(*vk),
+            _ => None,
+        };
+        assert_eq!(vk(&down), Some(0xBA));
+        assert_eq!(vk(&release_records(&held, SCREEN, &us)), Some(0xBA));
+        assert_eq!(
+            vk(&release_records(&held, SCREEN, &other)),
+            Some(0x5A),
+            "another key goes up"
+        );
+        assert!(release_records(&held, SCREEN, &shifted).is_empty(), "no key goes up");
+    }
+
+    #[test]
     fn drive_tracks_holds_and_sleeps_between_batches() {
         let mut held = Held::default();
         let mut sent: Vec<Vec<Record>> = Vec::new();
