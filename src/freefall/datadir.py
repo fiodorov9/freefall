@@ -63,14 +63,88 @@ def _tree_size(path: Path) -> int:
     return total
 
 
+# Groups whose members are other people on this PC, by SID: names are localized.
+_BROAD_SIDS = {
+    "S-1-1-0": "Everyone",
+    "S-1-5-7": "Anonymous",
+    "S-1-5-4": "Interactive users",
+    "S-1-5-11": "Authenticated Users",
+    "S-1-5-32-545": "Users",
+    "S-1-5-32-546": "Guests",
+}
+_READ_BITS = 0x1 | 0x80000000 | 0x10000000  # FILE_READ_DATA (list), GENERIC_READ, GENERIC_ALL
+
+
+def _windows_readers(folder: Path) -> list[str]:
+    """Broad groups an allow entry of the folder's DACL lets read it or, through
+    inheritance, the files made in it. A folder made outside the user profile
+    (FREEFALL_DATA_DIR=C:\\data) inherits read for Users from the drive."""
+    # shortcut: deny entries and single named users are not weighed; check them if a report needs them.
+    import ctypes
+    from ctypes import wintypes
+
+    advapi = ctypes.WinDLL("advapi32", use_last_error=True)
+    kernel = ctypes.WinDLL("kernel32", use_last_error=True)
+    advapi.GetNamedSecurityInfoW.restype = wintypes.DWORD
+    advapi.GetNamedSecurityInfoW.argtypes = [
+        wintypes.LPCWSTR,
+        ctypes.c_int,
+        wintypes.DWORD,
+        ctypes.c_void_p,
+        ctypes.c_void_p,
+        ctypes.POINTER(ctypes.c_void_p),
+        ctypes.c_void_p,
+        ctypes.POINTER(ctypes.c_void_p),
+    ]
+    advapi.GetAce.argtypes = [ctypes.c_void_p, wintypes.DWORD, ctypes.POINTER(ctypes.c_void_p)]
+    advapi.ConvertSidToStringSidW.argtypes = [ctypes.c_void_p, ctypes.POINTER(wintypes.LPWSTR)]
+    kernel.LocalFree.argtypes = [ctypes.c_void_p]
+
+    dacl, sd = ctypes.c_void_p(), ctypes.c_void_p()
+    # SE_FILE_OBJECT, DACL_SECURITY_INFORMATION
+    err = advapi.GetNamedSecurityInfoW(str(folder), 1, 4, None, None, ctypes.byref(dacl), None, ctypes.byref(sd))
+    if err:
+        raise ctypes.WinError(err)
+    try:
+        if not dacl.value:
+            return ["Everyone"]  # a NULL DACL lets anyone in
+        count = ctypes.cast(dacl, ctypes.POINTER(ctypes.c_uint16))[2]  # ACL.AceCount
+        found: list[str] = []
+        for i in range(count):
+            ace = ctypes.c_void_p()
+            if not advapi.GetAce(dacl, i, ctypes.byref(ace)):
+                raise ctypes.WinError(ctypes.get_last_error())
+            raw = ctypes.cast(ace, ctypes.POINTER(ctypes.c_uint8))
+            mask = ctypes.cast(ace.value + 4, ctypes.POINTER(ctypes.c_uint32))[0]
+            if raw[0] != 0 or not mask & _READ_BITS:  # ACCESS_ALLOWED_ACE_TYPE only
+                continue
+            text = wintypes.LPWSTR()
+            if not advapi.ConvertSidToStringSidW(ace.value + 8, ctypes.byref(text)):
+                raise ctypes.WinError(ctypes.get_last_error())
+            sid = text.value
+            kernel.LocalFree(text)
+            name = _BROAD_SIDS.get(sid or "")
+            if name and name not in found:
+                found.append(name)
+        return found
+    finally:
+        kernel.LocalFree(sd)
+
+
 def _privacy(folder: Path) -> tuple[str, str]:
-    """("private" | "shared" | "missing", one line of why)."""
+    """("private" | "shared" | "missing" | "unknown", one line of why)."""
     try:
         info = folder.stat()
     except OSError:
         return "missing", "not created yet"
     if sys.platform == "win32":
-        return "private", "your user profile's access rules apply"
+        try:
+            others = _windows_readers(folder)
+        except OSError as exc:
+            return "unknown", f"cannot read its access rules ({exc.strerror or exc})"
+        if others:
+            return "shared", f"{', '.join(others)} can read it"
+        return "private", "no group of other users can read it"
     if info.st_uid != os.getuid():
         return "shared", f"owned by user {info.st_uid}, not you"
     if info.st_mode & 0o077:

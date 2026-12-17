@@ -10,6 +10,8 @@ from __future__ import annotations
 import json
 import os
 import stat
+import subprocess
+import sys
 
 import pytest
 
@@ -92,3 +94,15 @@ def test_reporting_writes_nothing(tmp_path):
     after = {p.name: p.stat().st_mtime_ns for p in tmp_path.iterdir()}
     assert before == after
     assert stat.S_IMODE(tmp_path.stat().st_mode) == 0o700
+
+
+@pytest.mark.skipif(sys.platform != "win32", reason="Windows access rules")
+def test_a_windows_folder_others_can_read_is_reported_as_shared(tmp_path):
+    # The user's temp folder grants no one else; a folder outside the profile
+    # (FREEFALL_DATA_DIR=C:\\data) inherits read for Users from the drive.
+    folder = tmp_path / "data"
+    folder.mkdir()
+    assert "(private, writable; no group of other users" in joined(datadir.report(folder))
+    users = "*S-1-5-32-545:(OI)(CI)(R)"  # by SID: group names are localized
+    subprocess.run(["icacls", str(folder), "/grant", users], check=True, capture_output=True)
+    assert "(shared, writable; Users can read it)" in joined(datadir.report(folder))
