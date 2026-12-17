@@ -140,3 +140,16 @@ def test_even_an_element_type_tagged_as_dictation_cannot_enter_history():
     cmd.args["dictation_id"] = "fixture"
     rec.acknowledge(cmd)
     assert rec.candidate("done") is None
+
+
+def test_a_windows_or_linux_client_button_is_recorded_and_replayed():
+    # The Rust clients report bare roles ("button"), not AX roles: a press on
+    # one was recorded as a plan step, so the routine never replayed.
+    send = dict(n=4, role="button", title="Send", x=90, y=60, w=30, h=16)
+    rec = Recording("send the report", "notepad")
+    rec.acknowledge(command("press #4", send))
+    plan = rec.candidate("done")
+    assert plan.payload()["steps"] == [dict(action="press", role="button", label="Send")]
+    restored = Routine.read(json.loads(json.dumps(plan.payload())))
+    cmd = restored.steps[0].resolve(table(dict(send, n=2, x=10)), restored.request)
+    assert cmd.raw == "press #2"
