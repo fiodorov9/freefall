@@ -62,13 +62,6 @@ pub const FRAME_HOST_CLASS: &str = "ApplicationFrameWindow";
 pub const CORE_WINDOW_CLASS: &str = "Windows.UI.Core.CoreWindow";
 /// The process that draws every Store app frame.
 pub const FRAME_HOST_IMAGE: &str = "ApplicationFrameHost.exe";
-/// The desktop shell's own surfaces: taskbars, and the desktop with its
-/// icons and wallpaper. explorer.exe draws them, often in the same process
-/// as File Explorer windows, and the taskbar is always on top. They are never
-/// an app's window, so `--private explorer` binds a File Explorer window and
-/// no Private frame or element table shows the desktop or the taskbar's list
-/// of other running apps.
-pub const SHELL_CLASSES: [&str; 4] = ["Shell_TrayWnd", "Shell_SecondaryTrayWnd", "Progman", "WorkerW"];
 
 /// Top-level windows of the Windows shell that explorer.exe owns besides its
 /// folder windows: the desktop (Progman, WorkerW), the taskbars, and the
@@ -153,7 +146,7 @@ impl RawWindow {
 /// ([`SHELL_CLASSES`]). Order kept: topmost first.
 pub fn window_infos(raws: &[RawWindow], start_time: &dyn Fn(u32) -> Option<u64>) -> Vec<(isize, WindowInfo)> {
     raws.iter()
-        .filter(|w| w.visible && !SHELL_CLASSES.contains(&w.class.as_str()))
+        .filter(|w| w.visible && !is_shell_window(&w.class))
         .filter_map(|w| {
             let (pid, _) = owner(w);
             let start_time = start_time(pid)?;
