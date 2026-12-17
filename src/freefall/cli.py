@@ -1641,13 +1641,19 @@ def cmd_serve(args):
         f"brain listening on ws://{args.host}:{args.port}/v1/session (provider={cfg.provider} decider={cfg.decider})",
         flush=True,
     )
+
+    async def serve_while_the_app_is_there():
+        # Started with the loop running: its interrupt then cancels serve like
+        # Ctrl+C, never while asyncio.run is still building the loop.
+        if os.environ.get("FREEFALL_EXIT_WITH_APP") == "1":
+            exit_with_app()
+        await serve(args.host, args.port, cfg)
+
     # The watcher's interrupt is a KeyboardInterrupt that can land anywhere
     # below, the port-in-use handler included: the outer try catches it.
     try:
         try:
-            if os.environ.get("FREEFALL_EXIT_WITH_APP") == "1":
-                exit_with_app()
-            asyncio.run(serve(args.host, args.port, cfg))
+            asyncio.run(serve_while_the_app_is_there())
         except OSError as exc:
             # 48 on macOS, 98 on Linux; Windows sockets report WSAEADDRINUSE (10048).
             if exc.errno in (errno.EADDRINUSE, getattr(errno, "WSAEADDRINUSE", None)):
