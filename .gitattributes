@@ -1,0 +1,6 @@
+# Check out LF everywhere, also on Windows with core.autocrlf=true: ruff format
+# (line-ending = "lf") and the tests read files as they are in git.
+* text=auto eol=lf
+# Except batch files: cmd.exe can miss a goto label in a file with LF only.
+*.cmd text eol=crlf
+*.bat text eol=crlf
