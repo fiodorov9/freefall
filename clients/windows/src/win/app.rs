@@ -171,8 +171,8 @@ fn write_key(env: &str, key: &str) -> Result<(), String> {
 
 // ------------------------------------------------------------------- the brain
 
-fn brain_up() -> bool {
-    let addr = SocketAddr::from(([127, 0, 0, 1], app::BRAIN_PORT));
+fn brain_up(port: u16) -> bool {
+    let addr = SocketAddr::from(([127, 0, 0, 1], port));
     TcpStream::connect_timeout(&addr, Duration::from_millis(300)).is_ok()
 }
 
@@ -222,12 +222,12 @@ fn kill_on_close_job() -> Result<HANDLE, String> {
 
 /// Use a running brain as is (its own keys); otherwise start one with the
 /// saved model and only that model's key, as its environment.
-fn ensure_brain(settings: &Settings, ui: &dyn Fn(ToUi)) -> Result<Option<Brain>, String> {
-    if brain_up() {
+fn ensure_brain(settings: &Settings, port: u16, ui: &dyn Fn(ToUi)) -> Result<Option<Brain>, String> {
+    if brain_up(port) {
         return Ok(None);
     }
     let exe = std::env::current_exe().map_err(|e| e.to_string())?;
-    let (python, args) = app::brain_launch(&exe, &settings.model, &|k| std::env::var(k).ok(), &|p| p.exists())
+    let (python, args) = app::brain_launch(&exe, &settings.model, port, &|k| std::env::var(k).ok(), &|p| p.exists())
         .ok_or("No brain found. Install Freefall with the MSI, or set FREEFALL_PYTHON to a Python with the brain.")?;
     ui(ToUi::Status("Starting the brain".into()));
     let mut cmd = Command::new(python);
@@ -258,7 +258,7 @@ fn ensure_brain(settings: &Settings, ui: &dyn Fn(ToUi)) -> Result<Option<Brain>,
         .map_err(|e| format!("brain job: {e}"))?;
     let deadline = Instant::now() + Duration::from_secs(30);
     while Instant::now() < deadline {
-        if brain_up() {
+        if brain_up(port) {
             return Ok(Some(brain));
         }
         if let Ok(Some(status)) = brain.child.try_wait() {
@@ -318,14 +318,15 @@ fn worker(rx: Receiver<ToWorker>, ui: impl Fn(ToUi) + Clone + 'static, mut setti
                    brain: &mut Option<Brain>,
                    target: Option<&(TargetBinding, String)>|
      -> Result<Client<WsTransport>, String> {
+        let port = app::brain_port(&|k| std::env::var(k).ok())?;
         if brain.as_mut().is_none_or(Brain::exited) {
-            *brain = ensure_brain(settings, &ui)?;
+            *brain = ensure_brain(settings, port, &ui)?;
         }
         let mut cfg = ClientConfig::new(crate::CLIENT_NAME);
         cfg.mode = settings.mode;
         cfg.drive_consent = settings.drive_allowed && settings.mode == Mode::Drive;
         cfg.confirm = ConfirmPolicy::Ask;
-        let t = WsTransport::connect(app::BRAIN_URL, Duration::from_secs(5))?;
+        let t = WsTransport::connect(&app::brain_url(port), Duration::from_secs(5))?;
         let backends = win::backends(target.map(|(b, _)| *b), settings.mode == Mode::Background)?;
         if let Some((binding, name)) = target {
             let displays = backends.capture.displays();

@@ -70,7 +70,8 @@ menu-bar popover:
 - **The brain.** When nothing answers on `127.0.0.1:8765`, the app starts the
   installed brain (`brain\python\python.exe -I -B -m freefall.cli serve`, next
   to `bin\`), or, from a source checkout, the Python in `FREEFALL_PYTHON`,
-  and stops it on Quit. A brain you started yourself is used as is.
+  and stops it on Quit. A brain you started yourself is used as is. If another
+  program listens on 8765, set `FREEFALL_BRAIN_PORT` to a free port.
 - **Disclosure.** Before the first frame goes to a provider, the app says
   what is sent and to whom, and asks once per provider.
 

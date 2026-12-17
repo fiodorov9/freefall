@@ -11,7 +11,7 @@ use freefall_client_core::lines::{self, Line};
 use freefall_client_core::plan::Mapping;
 use freefall_client_core::protocol::{BrainEvent, Mode};
 
-pub const BRAIN_URL: &str = "ws://127.0.0.1:8765/v1/session";
+/// The brain's loopback port when `FREEFALL_BRAIN_PORT` is not set.
 pub const BRAIN_PORT: u16 = 8765;
 /// The model when none is saved: the scripted demo, no key and no network.
 pub const DEMO_MODEL: &str = "fake:demo";
@@ -300,6 +300,24 @@ pub fn countdown_text(summary: &str, left: f64) -> String {
     format!("{summary} in {left} s. Choose Now to do it; otherwise Freefall does not.")
 }
 
+/// The loopback port to find or start the brain on: `FREEFALL_BRAIN_PORT`, for
+/// a PC where another program already listens on 8765.
+pub fn brain_port(env: &dyn Fn(&str) -> Option<String>) -> Result<u16, String> {
+    match env("FREEFALL_BRAIN_PORT").filter(|p| !p.trim().is_empty()) {
+        None => Ok(BRAIN_PORT),
+        Some(p) => match p.trim().parse() {
+            Ok(port) if port != 0 => Ok(port),
+            _ => Err(format!(
+                "FREEFALL_BRAIN_PORT is {p:?}; it needs a port from 1 to 65535."
+            )),
+        },
+    }
+}
+
+pub fn brain_url(port: u16) -> String {
+    format!("ws://127.0.0.1:{port}/v1/session")
+}
+
 /// The brain to start when nothing answers on the brain port: the installed
 /// one next to this app (`bin\..\brain\python`, as `freefall-brain.cmd`), else
 /// the Python in `FREEFALL_PYTHON` (a source checkout). Isolated (-I) for the
@@ -307,11 +325,13 @@ pub fn countdown_text(summary: &str, left: f64) -> String {
 pub fn brain_launch(
     exe: &Path,
     model: &str,
+    port: u16,
     env: &dyn Fn(&str) -> Option<String>,
     exists: &dyn Fn(&Path) -> bool,
 ) -> Option<(PathBuf, Vec<String>)> {
     let serve = |mut args: Vec<String>| {
-        args.extend(["-m", "freefall.cli", "serve", "--provider", model].map(String::from));
+        args.extend(["-m", "freefall.cli", "serve", "--provider", model, "--port"].map(String::from));
+        args.push(port.to_string());
         args
     };
     let installed = exe.parent()?.parent()?.join("brain").join("python").join("python.exe");
@@ -465,25 +485,55 @@ mod tests {
         let exe = Path::new(r"C:\Program Files\Freefall\bin\freefall-app.exe");
         let installed = Path::new(r"C:\Program Files\Freefall\brain\python\python.exe");
         let none = |_: &str| None;
-        let (py, args) = brain_launch(exe, "fake:demo", &none, &|p| p == installed).unwrap();
+        let (py, args) = brain_launch(exe, "fake:demo", 8765, &none, &|p| p == installed).unwrap();
         assert_eq!(py, installed);
         assert_eq!(
             args,
-            ["-I", "-B", "-m", "freefall.cli", "serve", "--provider", "fake:demo"],
+            [
+                "-I",
+                "-B",
+                "-m",
+                "freefall.cli",
+                "serve",
+                "--provider",
+                "fake:demo",
+                "--port",
+                "8765"
+            ],
             "isolated, as freefall-brain.cmd"
         );
         let dev = |k: &str| (k == "FREEFALL_PYTHON").then(|| r"C:\src\freefall\.venv\Scripts\python.exe".to_string());
-        let (py, args) = brain_launch(exe, "openai:x", &dev, &|p| !p.starts_with(r"C:\Program Files")).unwrap();
+        let (py, args) = brain_launch(exe, "openai:x", 8799, &dev, &|p| !p.starts_with(r"C:\Program Files")).unwrap();
         assert_eq!(py, Path::new(r"C:\src\freefall\.venv\Scripts\python.exe"));
         assert_eq!(args[0], "-B");
+        assert_eq!(
+            args[args.len() - 2..],
+            ["--port", "8799"],
+            "the port the app connects to"
+        );
         assert!(
-            brain_launch(exe, "x", &none, &|_| false).is_none(),
+            brain_launch(exe, "x", 8765, &none, &|_| false).is_none(),
             "nothing found: say so, start nothing"
         );
         assert!(
-            brain_launch(exe, "x", &dev, &|_| false).is_none(),
+            brain_launch(exe, "x", 8765, &dev, &|_| false).is_none(),
             "a missing python is not run"
         );
+    }
+
+    #[test]
+    fn the_brain_port_moves_when_another_program_has_8765() {
+        let set = |v: &str| brain_port(&|k| (k == "FREEFALL_BRAIN_PORT").then(|| v.to_string()));
+        assert_eq!(brain_port(&|_| None), Ok(8765));
+        assert_eq!(set(" "), Ok(8765), "blank is unset");
+        assert_eq!(set(" 8799 "), Ok(8799));
+        assert_eq!(brain_url(8799), "ws://127.0.0.1:8799/v1/session");
+        for bad in ["0", "65536", "-1", "brain"] {
+            assert!(
+                set(bad).is_err(),
+                "{bad} must not fall back to a port another program may hold"
+            );
+        }
     }
 
     #[test]
