@@ -611,3 +611,20 @@ def test_mcp_point_tool_quotes_the_instruction():
     parsed = parse_line(args["lines"][0])
     assert parsed.verb == "point" and parsed.args["text"] == 'Click "Apply" \\ now'
     assert json.dumps(args)  # plain data over the control channel
+
+
+@pytest.mark.parametrize(
+    "url, proxy",
+    [("ws://127.0.0.1:8770/ws", None), ("ws://[::1]:8770/ws", None), ("wss://gpu.example.net/ws", True)],
+)
+def test_a_remote_dexter_server_goes_through_the_system_proxy(monkeypatch, url, proxy):
+    import websockets.asyncio.client
+
+    seen = {}
+
+    async def connect(uri, **kwargs):
+        seen.update(kwargs, uri=uri)
+
+    monkeypatch.setattr(websockets.asyncio.client, "connect", connect)
+    asyncio.run(DexterPointer(url)._open())
+    assert seen["uri"] == url and seen["proxy"] is proxy
