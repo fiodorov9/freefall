@@ -55,6 +55,20 @@ ACTIONABLE = {
     "AXSlider",
     "AXIncrementor",
     "AXColorWell",
+    # The controls the Rust clients (Windows, Linux) report, as in
+    # clients/core/src/privacy.rs CONTROLS ("document" and "terminal" left
+    # out: a whole page and a shell are not one control to press again).
+    "button",
+    "field",
+    "link",
+    "tab",
+    "menuitem",
+    "cell",
+    "row",
+    "checkbox",
+    "radio",
+    "combobox",
+    "slider",
 }
 
 
