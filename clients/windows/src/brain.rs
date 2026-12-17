@@ -34,13 +34,15 @@ pub fn bundled_python(exe: &Path) -> Option<PathBuf> {
     python.is_file().then_some(python)
 }
 
-/// The brain command `freefall-brain.cmd` runs, on `addr`.
+/// The brain command `freefall-brain.cmd` runs, on `addr`, with UTF-8 output.
 /// `token`: the owner token the brain proves to this client.
 pub fn command(python: &Path, addr: SocketAddr, token: &str) -> Command {
     let mut cmd = Command::new(python);
     // -I: isolated, so user site-packages, PYTHONPATH and PYTHONUSERBASE
-    // cannot load code into the brain (as freefall-brain.cmd).
-    cmd.args(["-I", "-B", "-m", "freefall.cli", "serve", "--host"])
+    // cannot load code into the brain (as freefall-brain.cmd). -X utf8, unlike
+    // freefall-brain.cmd (a console): a pipe gets the ANSI code page
+    // otherwise, and read_lines reads UTF-8.
+    cmd.args(["-I", "-B", "-X", "utf8", "-m", "freefall.cli", "serve", "--host"])
         .arg(addr.ip().to_string())
         .arg("--port")
         .arg(addr.port().to_string())
@@ -285,7 +287,7 @@ mod tests {
     }
 
     #[test]
-    fn the_command_is_freefall_brain_cmd_on_the_clients_port() {
+    fn the_command_is_freefall_brain_cmd_with_utf8_output_on_the_clients_port() {
         let addr: SocketAddr = "127.0.0.1:8799".parse().unwrap();
         let cmd = command(Path::new("python.exe"), addr, &"a".repeat(64));
         let args: Vec<_> = cmd.get_args().map(|a| a.to_string_lossy().into_owned()).collect();
@@ -294,6 +296,8 @@ mod tests {
             [
                 "-I",
                 "-B",
+                "-X",
+                "utf8",
                 "-m",
                 "freefall.cli",
                 "serve",
