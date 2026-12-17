@@ -23,6 +23,8 @@ use freefall_client_core::owner::{self, Place};
 /// How long a brain may take to listen. Its first start can be slow while
 /// Windows scans the files; the Start menu entry waits as long.
 pub const START_WAIT: Duration = Duration::from_secs(60);
+/// How long a brain whose stdin closed may take to exit before it is killed.
+const STOP_WAIT: Duration = Duration::from_secs(2);
 /// The most brain output lines kept for an error (the last ones).
 const KEEP_LINES: usize = 200;
 
@@ -140,7 +142,15 @@ impl StartedBrain {
 
     /// Stop the brain and collect the rest of its output. Safe to repeat.
     fn stop(&mut self) {
+        // A closed stdin makes the brain exit through its cleanup, which
+        // deletes ~/.freefall/control-<port>.json; kill only one that hangs.
+        // It took 0.02 s on Windows 11. The brain's own SIGTERM fallback comes
+        // 5 s after stdin closes, so for this client the kill below is first.
         drop(self.child.stdin.take());
+        let until = Instant::now() + STOP_WAIT;
+        while matches!(self.child.try_wait(), Ok(None)) && Instant::now() < until {
+            std::thread::sleep(Duration::from_millis(50));
+        }
         let _ = self.child.kill();
         let _ = self.child.wait();
         for reader in self.readers.drain(..) {
@@ -437,5 +447,29 @@ mod tests {
             why,
             "the brain exited (exit code 4) during the run. Its output:\nbrain: error: boom"
         );
+    }
+
+    #[test]
+    fn a_brain_whose_stdin_closes_gets_to_clean_up_before_any_kill() {
+        // A stand-in brain that listens, and on stdin EOF writes a marker
+        // (as the real one deletes its control file) a moment later.
+        let addr = free_addr();
+        let marker = std::env::temp_dir().join(format!("freefall-brain-cleanup-{}", addr.port()));
+        let _ = std::fs::remove_file(&marker);
+        // CI sets FREEFALL_PYTHON; elsewhere the Python on PATH.
+        let python = std::env::var("FREEFALL_PYTHON")
+            .unwrap_or_else(|_| (if cfg!(windows) { "python" } else { "python3" }).into());
+        let mut cmd = Command::new(python);
+        cmd.arg("-c")
+            .arg(format!(
+                "import socket, sys, time; s = socket.socket(); s.bind(('127.0.0.1', {})); s.listen(); \
+                 sys.stdin.buffer.read(); time.sleep(0.3); open(sys.argv[1], 'w').close()",
+                addr.port()
+            ))
+            .arg(&marker);
+        let brain = StartedBrain::start(cmd, addr, Duration::from_secs(20)).unwrap();
+        drop(brain);
+        assert!(marker.exists(), "killed before its cleanup ran");
+        std::fs::remove_file(&marker).unwrap();
     }
 }

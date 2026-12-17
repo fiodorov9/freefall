@@ -1802,6 +1802,7 @@ def exit_with_app(stdin=None) -> None:
     """Freefall.app keeps our stdin open; when the app goes away (even a crash
     or force quit) stdin closes and the brain it started exits with it, so a
     stale brain with old keys never outlives the app."""
+    import _thread
     import signal
     import threading
 
@@ -1813,6 +1814,10 @@ def exit_with_app(stdin=None) -> None:
                 pass
         except (OSError, ValueError):
             pass
+        # Like Ctrl+C, so serve's cleanup deletes the control endpoint: on
+        # Windows SIGTERM is TerminateProcess and leaves control-<port>.json.
+        _thread.interrupt_main()
+        time.sleep(5)  # still here: a stuck brain must not outlive the app
         os.kill(os.getpid(), signal.SIGTERM)
 
     threading.Thread(target=watch, name="exit-with-app", daemon=True).start()
@@ -1833,8 +1838,6 @@ def cmd_serve(args):
         print(f"note: {cfg.provider_note}", flush=True)
     for note in serve_notes(cfg):
         print(f"note: {note}", flush=True)
-    if os.environ.get("FREEFALL_EXIT_WITH_APP") == "1":
-        exit_with_app()
     from .audio import local_speech
 
     if local_speech.is_local(cfg.stt):
@@ -1863,22 +1866,33 @@ def cmd_serve(args):
         f"brain listening on ws://{args.host}:{args.port}/v1/session (provider={cfg.provider} decider={cfg.decider})",
         flush=True,
     )
+
+    async def serve_while_the_app_is_there():
+        # Started with the loop running: its interrupt then cancels serve like
+        # Ctrl+C, never while asyncio.run is still building the loop.
+        if os.environ.get("FREEFALL_EXIT_WITH_APP") == "1":
+            exit_with_app()
+        await serve(args.host, args.port, cfg)
+
+    # The watcher's interrupt is a KeyboardInterrupt that can land anywhere
+    # below, the port-in-use handler included: the outer try catches it.
     try:
-        asyncio.run(serve(args.host, args.port, cfg))
-    except OSError as exc:
-        # 48 on macOS, 98 on Linux; Windows sockets report WSAEADDRINUSE (10048).
-        if exc.errno in (errno.EADDRINUSE, getattr(errno, "WSAEADDRINUSE", None)):
-            check = f"netstat -ano | findstr :{args.port}" if sys.platform == "win32" else f"lsof -i :{args.port}"
-            print(
-                f"error: port {args.port} is already in use. Another brain may be running "
-                f"(check with: {check}), or pass --port.",
-                file=sys.stderr,
-            )
-            return 2
-        if isinstance(exc, socket.gaierror):
-            print(f"error: cannot listen on {args.host}:{args.port}: {exc.strerror or exc}", file=sys.stderr)
-            return 2
-        raise
+        try:
+            asyncio.run(serve_while_the_app_is_there())
+        except OSError as exc:
+            # 48 on macOS, 98 on Linux; Windows sockets report WSAEADDRINUSE (10048).
+            if exc.errno in (errno.EADDRINUSE, getattr(errno, "WSAEADDRINUSE", None)):
+                check = f"netstat -ano | findstr :{args.port}" if sys.platform == "win32" else f"lsof -i :{args.port}"
+                print(
+                    f"error: port {args.port} is already in use. Another brain may be running "
+                    f"(check with: {check}), or pass --port.",
+                    file=sys.stderr,
+                )
+                return 2
+            if isinstance(exc, socket.gaierror):
+                print(f"error: cannot listen on {args.host}:{args.port}: {exc.strerror or exc}", file=sys.stderr)
+                return 2
+            raise
     except KeyboardInterrupt:
         return 0
 

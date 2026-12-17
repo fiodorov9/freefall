@@ -218,17 +218,91 @@ def test_doctor_names_the_selected_model_and_its_key(monkeypatch):
 
 
 def test_brain_exits_when_the_app_closes_its_stdin(monkeypatch):
+    import _thread
     import os
     import signal
     import threading
+    import time
 
+    calls = []
     fired = threading.Event()
-    monkeypatch.setattr(os, "kill", lambda pid, sig: fired.set() if sig == signal.SIGTERM else None)
+    # First like Ctrl+C, so serve deletes its control endpoint (a SIGTERM is
+    # TerminateProcess on Windows); SIGTERM only if the brain is still there.
+    monkeypatch.setattr(_thread, "interrupt_main", lambda: calls.append("interrupt"))
+    monkeypatch.setattr(time, "sleep", lambda s: calls.append(f"sleep {s}"))
+    monkeypatch.setattr(os, "kill", lambda pid, sig: (calls.append(sig), fired.set()))
     r, w = os.pipe()
     exit_with_app(os.fdopen(r, "rb"))
     assert not fired.wait(0.2)  # the app is still there
     os.close(w)  # the app went away
     assert fired.wait(2)
+    assert calls == ["interrupt", "sleep 5", signal.SIGTERM]
+
+
+def test_a_brain_whose_app_goes_away_deletes_its_control_endpoint():
+    import os
+    import socket
+    import subprocess
+    import sys
+    import time
+    from pathlib import Path
+
+    with socket.socket() as s:
+        s.bind(("127.0.0.1", 0))
+        port = s.getsockname()[1]
+    with socket_dir() as home:  # short: a POSIX socket path has a length limit
+        env = dict(os.environ, HOME=home, USERPROFILE=home, FREEFALL_DATA_DIR=home, FREEFALL_EXIT_WITH_APP="1")
+
+        def endpoints():
+            return list((Path(home) / ".freefall").glob(f"control-{port}.*"))
+
+        brain = subprocess.Popen(
+            [sys.executable, "-m", "freefall.cli", "serve", "--port", str(port), "--provider", "fake:demo"],
+            env=env,
+            stdin=subprocess.PIPE,
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.DEVNULL,
+        )
+        try:
+            deadline = time.monotonic() + 30
+            while not endpoints():
+                assert brain.poll() is None and time.monotonic() < deadline, "the brain never listened"
+                time.sleep(0.1)
+            brain.stdin.close()  # the app went away
+            assert brain.wait(10) == 0, "exited through its cleanup, not killed"
+            if sys.platform == "win32":  # a POSIX socket file stays until #808
+                assert not endpoints()
+        finally:
+            brain.kill()
+
+
+def test_a_brain_whose_app_is_gone_at_start_exits_quietly(tmp_path):
+    import os
+    import subprocess
+    import sys
+
+    # The app's stdin is closed before serve starts listening: the watcher's
+    # interrupt must not escape as a traceback, nor land while asyncio.run is
+    # still building its loop (that printed "Exception ignored" noise). A
+    # timing bug: a few runs.
+    env = dict(
+        os.environ,
+        HOME=str(tmp_path),
+        USERPROFILE=str(tmp_path),
+        FREEFALL_DATA_DIR=str(tmp_path),
+        FREEFALL_EXIT_WITH_APP="1",
+    )
+    for _ in range(3):
+        brain = subprocess.run(
+            [sys.executable, "-m", "freefall.cli", "serve", "--port", "0", "--provider", "fake:demo"],
+            env=env,
+            stdin=subprocess.DEVNULL,
+            capture_output=True,
+            text=True,
+            timeout=60,
+        )
+        assert brain.returncode == 0, brain.stderr
+        assert "Traceback" not in brain.stderr and "Exception ignored" not in brain.stderr, brain.stderr
 
 
 def test_serve_parser_accepts_provider_flags():
