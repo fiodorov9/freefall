@@ -15,7 +15,7 @@ CLIENT="$HERE/usr/bin/freefall-linux"
 export PYTHONNOUSERSITE=1
 
 brain() {
-  exec "$PY" -I -c 'import sys; from freefall.cli import main; sys.argv[0] = "freefall-brain"; sys.exit(main())' serve --host 127.0.0.1 "$@"
+  exec "$PY" -I -c 'import sys; from freefall.cli import entry; sys.argv[0] = "freefall-brain"; sys.exit(entry())' serve --host 127.0.0.1 "$@"
 }
 
 listening() {
