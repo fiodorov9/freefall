@@ -13,7 +13,7 @@
 > [#1133](https://github.com/walidboulanouar/freefall/pull/1133), [#1144](https://github.com/walidboulanouar/freefall/pull/1144),
 > [#1151](https://github.com/walidboulanouar/freefall/pull/1151), [#1160](https://github.com/walidboulanouar/freefall/pull/1160),
 > [#1209](https://github.com/walidboulanouar/freefall/pull/1209), [#1439](https://github.com/walidboulanouar/freefall/pull/1439),
-> [#1476](https://github.com/walidboulanouar/freefall/pull/1476), [#1502](https://github.com/walidboulanouar/freefall/pull/1502),
+> [#1476](https://github.com/walidboulanouar/freefall/pull/1476), [#1502](https://github.com/walidboulanouar/freefall/pull/1502), [#1803](https://github.com/walidboulanouar/freefall/pull/1803),
 > [#1567](https://github.com/walidboulanouar/freefall/pull/1567),
 > [#930](https://github.com/walidboulanouar/freefall/pull/930)
 > (the Windows app `freefall-app`: tray, ask window, push to talk, Private mode, spoken replies, Guide drawing, Start menu entry).
