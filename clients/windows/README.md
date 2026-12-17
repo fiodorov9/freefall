@@ -74,6 +74,8 @@ menu-bar popover:
   windows are captured and read. Without one, Background works in the app
   that was in front when you asked (clicked the icon or held the talk keys),
   sharing and reading only that app; Dry-run and Guide share the full screen.
+  The Windows client cannot open apps by name yet, so open the app first
+  ("open Chrome" is refused, and the model may keep asking for it).
 - **Spoken replies.** Off by default; when on, replies are spoken with the
   Windows voice on this computer (no network). The talk keys or Stop
   silence it.
