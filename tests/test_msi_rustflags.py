@@ -21,6 +21,7 @@ def test_msi_restores_rustflags(tmp_path, original, outcome):
     client = tmp_path / "clients/target/release/freefall-windows.exe"
     client.parent.mkdir(parents=True)
     client.write_bytes(b"fixture")
+    client.with_name("freefall-app.exe").write_bytes(b"fixture")
     env = dict(os.environ, CARGO_OUTCOME=outcome)
     if original is None:
         env.pop("RUSTFLAGS", None)

@@ -55,12 +55,18 @@
                   WorkingDirectory="INSTALLFOLDER" />
         <RegistryValue Root="HKCU" Key="Software\Freefall" Name="StartMenuEntry" Type="integer" Value="1" KeyPath="yes" />
       </Component>
+      <!-- The app (bin\freefall-app.exe): tray, ask window, push to talk. -->
+      <Component Id="StartMenuApp" Guid="3DD1FF74-19E2-4D05-A338-4964D3EE2704">
+        <Shortcut Id="FreefallApp" Name="Freefall App" Description="Talk, it clicks" Target="[INSTALLFOLDER]bin\freefall-app.exe" WorkingDirectory="INSTALLFOLDER" />
+        <RegistryValue Root="HKCU" Key="Software\Freefall" Name="StartMenuApp" Type="integer" Value="1" KeyPath="yes" />
+      </Component>
     </StandardDirectory>
 
     <Feature Id="Main" Title="Freefall" Level="1">
       <ComponentGroupRef Id="Staged" />
       <ComponentRef Id="PathEntry" />
       <ComponentRef Id="StartMenuEntry" />
+      <ComponentRef Id="StartMenuApp" />
     </Feature>
 
     <!-- License, progress and a last page. The last page names the folder,

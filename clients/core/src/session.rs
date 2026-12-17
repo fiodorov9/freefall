@@ -84,6 +84,13 @@ fn another_freefall(error: String) -> String {
 
 /// Drains the user's input since the last call (the OS monitor).
 pub type UserMonitor = Box<dyn FnMut() -> Vec<UserEvent>>;
+/// Asks the person to approve one action (`ConfirmPolicy::Ask`); blocks until
+/// they answer or the countdown runs out, and returns whether they approved.
+pub type ConfirmAsker = Box<dyn FnMut(&ConfirmRequest) -> bool>;
+/// Sees each command just before it runs, with the global point (physical
+/// pixels) where its pointer goes, if it has one, and its frame's mapping, so
+/// a UI can show where it acts or draw what Guide mode points at.
+pub type CommandObserver = Box<dyn FnMut(&WireCommand, Option<[f64; 2]>, Option<Mapping>)>;
 
 const KEEP_FRAMES: usize = 16;
 const KEEP_TABLES: usize = 8;
@@ -144,8 +151,13 @@ pub struct Client<T: Transport> {
     /// brain messages and before every command, so takeover and Esc twice
     /// fire while a batch runs.
     monitor: Option<UserMonitor>,
+    asker: Option<ConfirmAsker>,
+    observer: Option<CommandObserver>,
+    audio_seq: u32,
     /// Local-only notes (never sent to the brain or a model).
     pub log: Vec<String>,
+    /// Local hints for the terminal. Drained after each pump.
+    pub(crate) ink_hints: Vec<String>,
     pub said: Vec<String>,
     pub labels: Vec<String>,
     pub results: Vec<CommandResult>,
@@ -175,7 +187,11 @@ impl<T: Transport> Client<T> {
             finished: Vec::new(),
             stopped: false,
             monitor: None,
+            asker: None,
+            observer: None,
+            audio_seq: 0,
             log: Vec::new(),
+            ink_hints: Vec::new(),
             said: Vec::new(),
             labels: Vec::new(),
             results: Vec::new(),
@@ -427,7 +443,16 @@ impl<T: Transport> Client<T> {
                 self.run_queue()?;
             }
             BrainEvent::ConfirmRequest(r) => {
-                let approved = self.cfg.confirm == ConfirmPolicy::Approve && !self.stopped;
+                let mut approved = !self.stopped
+                    && match (self.cfg.confirm, self.asker.as_mut()) {
+                        (ConfirmPolicy::Approve, _) => true,
+                        (ConfirmPolicy::Ask, Some(ask)) => ask(r),
+                        _ => false,
+                    };
+                // Esc twice or a takeover while the person was deciding: no.
+                if approved && (self.poll_user()? != Decision::Ignore || self.stopped) {
+                    approved = false;
+                }
                 self.log.push(format!("confirm {:?}: {}", approved, r.summary));
                 self.send(
                     ev::CONFIRM_REPLY,
@@ -483,11 +508,35 @@ impl<T: Transport> Client<T> {
                 }
                 self.wake = None;
             }
+            if self.observer.is_some() {
+                let (point, mapping) = (self.screen_point(&c), self.mapping_for(&c));
+                if let Some(observe) = self.observer.as_mut() {
+                    observe(&c, point, mapping);
+                }
+            }
             let result = self.execute(&c);
             self.finished.push(result);
             self.queue.pop_front();
         }
         self.send_results()
+    }
+
+    /// Where a command's pointer goes on screen, from its batch frame's mapping.
+    fn screen_point(&self, c: &WireCommand) -> Option<[f64; 2]> {
+        let line = lines::parse(&c.line).ok()?;
+        plan::plan(&line, &self.mapping_for(c)?)
+            .ok()?
+            .iter()
+            .find_map(|e| match e {
+                plan::PlannedEvent::MouseMove { x, y } => Some([*x, *y]),
+                _ => None,
+            })
+    }
+
+    /// The mapping of the frame a command was written for.
+    fn mapping_for(&self, c: &WireCommand) -> Option<Mapping> {
+        let seq = c.frame_seq.or(c.seq)?;
+        self.frames.iter().find(|(s, _)| *s == seq).map(|(_, m)| *m)
     }
 
     fn send_results(&mut self) -> Result<(), String> {
@@ -526,6 +575,9 @@ impl<T: Transport> Client<T> {
         }
         let line = lines::parse(&c.line).map_err(|e| format!("bad_command: {e}"))?;
         if !line.posts_input() {
+            if let Line::Ink { hint } = line {
+                self.ink_hints.push(hint);
+            }
             return Ok(json!({ "via": "noop" }));
         }
         let target = self.binding();
@@ -607,6 +659,30 @@ impl<T: Transport> Client<T> {
 
     /// The OS user-input monitor, polled between brain messages and before
     /// every command.
+    pub fn set_confirm_asker(&mut self, asker: ConfirmAsker) {
+        self.asker = Some(asker);
+    }
+
+    pub fn set_command_observer(&mut self, observer: CommandObserver) {
+        self.observer = Some(observer);
+    }
+
+    /// Push to talk: PCM16, 24 kHz, mono, sent while the talk keys are held.
+    pub fn send_audio(&mut self, pcm: &[u8]) -> Result<(), String> {
+        if pcm.is_empty() || pcm.len() % 2 != 0 {
+            return Err("audio: PCM16 needs whole samples".into());
+        }
+        self.audio_seq += 1;
+        let frame = media::encode(MediaKind::AudioIn, self.now(), self.audio_seq, pcm);
+        self.t.send_binary(frame)
+    }
+
+    /// The talk keys were let go: the brain transcribes what it got. `pointer`
+    /// is where a spoken "click" lands (global physical pixels).
+    pub fn end_audio(&mut self, pointer: Option<[f64; 2]>) -> Result<(), String> {
+        self.send(ev::INPUT_AUDIO_END, &json!({ "pointer": pointer }))
+    }
+
     pub fn set_user_monitor(&mut self, monitor: UserMonitor) {
         self.monitor = Some(monitor);
     }

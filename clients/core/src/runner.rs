@@ -270,7 +270,7 @@ pub fn run_with_output(
     }
     c.send_text(text)?;
     let start = Instant::now();
-    let outcome = wait_for_task(&mut c, Duration::from_secs(a.seconds), || start.elapsed());
+    let outcome = wait_for_task(&mut c, Duration::from_secs(a.seconds), || start.elapsed(), &mut output);
     // Exit: let go of anything the agent still holds (the Drop does it too,
     // for error paths; this one reports what was released).
     let released = c.release_input();
@@ -330,6 +330,7 @@ fn wait_for_task<T: Transport>(
     c: &mut Client<T>,
     budget: Duration,
     mut elapsed: impl FnMut() -> Duration,
+    mut output: impl FnMut(String),
 ) -> Result<(), String> {
     let mut last_frame = Duration::ZERO;
     loop {
@@ -342,6 +343,9 @@ fn wait_for_task<T: Transport>(
             return Ok(());
         }
         let event = c.pump(remaining.min(Duration::from_millis(100)))?;
+        for hint in c.ink_hints.drain(..) {
+            output(format!("guide (frame pixels, no overlay): {hint}"));
+        }
         if c.stopped() {
             return Ok(()); // Esc twice while a batch ran
         }
@@ -703,9 +707,51 @@ mod tests {
             // loop waits out the whole budget and says "timed out".
             let budget = Duration::from_secs(30);
             let mut clock = [0, 0, 0, 0].into_iter().map(Duration::from_secs);
-            let outcome = wait_for_task(&mut c, budget, || clock.next().unwrap_or(budget));
+            let outcome = wait_for_task(&mut c, budget, || clock.next().unwrap_or(budget), |_| {});
             assert_eq!(outcome, Err(message.to_string()), "{client} {code}");
         }
+    }
+
+    #[test]
+    fn guide_prints_each_ink_hint_once_without_showing_raw_lines() {
+        use crate::protocol::{encode, ev};
+        use crate::transport::mem_pair;
+        use serde_json::json;
+
+        let (transport, mut brain) = mem_pair();
+        let (backends, h) = fakes::backends(None);
+        let mut cfg = ClientConfig::new("freefall-windows/test");
+        cfg.mode = Mode::Guide;
+        let mut c = Client::new(cfg, transport, backends);
+        let cmds = json!({"cmds": [
+            {"cmd_id":"1","line":"circle 40, 18, 12"},
+            {"cmd_id":"2","line":"arrow 10 80 40 18"},
+            {"cmd_id":"3","line":"highlight 4 10 80 16"},
+            {"cmd_id":"4","line":"clear"},
+            {"cmd_id":"5","line":"circle 1 2 3 \"not part of v1\""}
+        ]});
+        let done = json!({"task_id":1, "state":"done", "title":"test"});
+        brain
+            .send_text(encode(ev::COMMANDS, Some("s_1"), 1.0, 1, &cmds))
+            .unwrap();
+        brain
+            .send_text(encode(ev::TASK_UPDATED, Some("s_1"), 2.0, 2, &done))
+            .unwrap();
+        let mut output = Vec::new();
+        let start = Instant::now();
+        wait_for_task(&mut c, Duration::from_secs(2), || start.elapsed(), |s| output.push(s)).unwrap();
+        assert_eq!(
+            output,
+            [
+                "guide (frame pixels, no overlay): circle at (40, 18), radius 12",
+                "guide (frame pixels, no overlay): arrow from (10, 80) to (40, 18)",
+                "guide (frame pixels, no overlay): highlight at (4, 10), size 80 x 16",
+                "guide (frame pixels, no overlay): clear",
+            ]
+        );
+        assert!(!c.results[4].ok);
+        assert!(h.posted.borrow().is_empty());
+        assert!(h.acted.borrow().is_empty());
     }
 
     #[test]
@@ -739,7 +785,7 @@ mod tests {
             // The first read reaches the one-second refresh boundary.
             let budget = Duration::from_secs(seconds);
             let mut clock = [0, 1, 1, 1].into_iter().map(Duration::from_secs);
-            let outcome = wait_for_task(&mut c, budget, || clock.next().unwrap_or(budget));
+            let outcome = wait_for_task(&mut c, budget, || clock.next().unwrap_or(budget), |_| {});
             assert_eq!(outcome, expected);
             assert_eq!(*h.grabs.borrow(), frames);
             assert_eq!(h.ax_reads.borrow().len(), frames as usize);
