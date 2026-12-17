@@ -25,6 +25,26 @@ def test_utf8_config_from_windows_powershell(tmp_path, monkeypatch):
     assert load_config(path).provider == "fake:demo"
 
 
+@pytest.mark.parametrize("encoding", ["utf-16", "utf-16-be"])
+def test_utf16_config_from_windows_powershell_redirect(tmp_path, monkeypatch, encoding):
+    # `'provider = "fake:demo"' > freefall.toml` in Windows PowerShell 5.1.
+    monkeypatch.delenv("FREEFALL_PROVIDER", raising=False)
+    path = tmp_path / "freefall.toml"
+    bom = b"\xfe\xff" if encoding == "utf-16-be" else b""  # utf-16 adds its own BOM
+    path.write_bytes(bom + 'provider = "fake:demo"\r\n'.encode(encoding))
+    assert load_config(path).provider == "fake:demo"
+
+
+# A file cut off by a full disk or a copy: in the middle of a character (an
+# odd length, not UTF-16), or inside the string (TOML that does not end).
+@pytest.mark.parametrize("cut, why", [(1, "truncated data"), (6, "Unterminated string")])
+def test_truncated_utf16_config_is_rejected(tmp_path, cut, why):
+    path = tmp_path / "freefall.toml"
+    path.write_bytes('provider = "fake:demo"\n'.encode("utf-16")[:-cut])
+    with pytest.raises(ConfigError, match=rf"freefall\.toml: .*{why}"):
+        load_config(path)
+
+
 @pytest.mark.parametrize("body", [b"max_turns = [", b"# invalid UTF-8: \xff"])
 def test_invalid_config_after_utf8_bom_is_rejected(tmp_path, body):
     path = tmp_path / "freefall.toml"
