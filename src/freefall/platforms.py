@@ -12,6 +12,8 @@ import sys
 
 PLATFORMS = ("macos", "windows", "linux")
 PLATFORM_NAMES = {"macos": "macOS", "windows": "Windows", "linux": "Linux"}
+# How messages printed on this machine name it.
+THIS_COMPUTER = "this Mac" if sys.platform == "darwin" else "this computer"
 
 
 def local_platform() -> str:

@@ -31,6 +31,7 @@ from typing import Protocol
 import httpx
 
 from ..config import Config, split_spec
+from ..platforms import THIS_COMPUTER
 from ..providers._http import _safe_error_text, client
 from .local_speech import LocalSpeechError, LocalTranscription, is_local
 
@@ -237,7 +238,9 @@ def loopback_url(url: str) -> str:
     except ValueError:
         ok = False
     if not ok:
-        raise LocalURLError(f"local speech-to-text must listen on 127.0.0.1 (this Mac only), got host {u.host!r}")
+        raise LocalURLError(
+            f"local speech-to-text must listen on 127.0.0.1 ({THIS_COMPUTER} only), got host {u.host!r}"
+        )
     if u.userinfo:
         raise LocalURLError("local speech-to-text URL must not carry a user name or password")
     return str(u).rstrip("/")
@@ -282,7 +285,7 @@ class LocalWhisper(OpenAITranscription):
             raise LocalSpeechError(
                 "No local Whisper server. See Settings.",
                 f"No local Whisper server answers at {where} ({type(exc).__name__}). Start it as in "
-                "the README section Voice that stays on your Mac, pick a speech model on this Mac, or turn off Voice stays on this Mac "
+                f"the README section Voice that stays on your Mac, pick a speech model on {THIS_COMPUTER}, or turn off Voice stays on this Mac "
                 "in Settings > Voice.",
             ) from exc
         self.last_ms = (time.perf_counter() - t0) * 1000
