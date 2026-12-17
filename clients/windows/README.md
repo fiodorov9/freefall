@@ -68,6 +68,9 @@ Esc twice may not reach Freefall while a window running as administrator
 has focus: Windows does not pass input meant for an elevated window to a
 non-elevated process's hooks. Click a normal window first, or close the
 terminal running `freefall-windows`. The client says so before the first frame.
+When `--private APP` binds an app that runs as administrator (Task Manager,
+for one), the client also says that Windows lets it see that app's windows
+but not read its controls or act in it.
 
 Drive mode needs a consent UI the headless binary does not have, so
 `freefall-windows` refuses `--mode drive` today (TODO in
