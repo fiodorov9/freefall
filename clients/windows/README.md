@@ -115,6 +115,16 @@ client tests on a Windows runner, then the desktop end-to-end tests against
 the fixture app: capture, UI Automation and the hooks. The separate `msi` job
 builds the installer, then installs, checks and removes it.
 
+By hand on Windows 11 (build 26300), Private mode bound to and read Notepad,
+Calculator, Settings, Paint, Character Map (two windows), winver and Snipping
+Tool.
+
+Not covered by CI or those runs: displays scaled above 100% and more than one
+monitor, Store apps started from a shell (they can stay on their splash
+screen), and apps that run as administrator: Windows hides their UI
+Automation tree from a client that is not elevated, so Private mode sees an
+empty tree there.
+
 Try the release on your own setup and report differences, especially for
 particular apps, Windows versions and display configurations.
 
