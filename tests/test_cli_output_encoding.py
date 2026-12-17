@@ -16,6 +16,7 @@ def freefall(module, home, *args):
         **os.environ,
         "HOME": str(home),
         "USERPROFILE": str(home),
+        "FREEFALL_DATA_DIR": str(home / ".freefall"),  # never a developer's own notes store
         "PYTHONPATH": SRC,
         "PYTHONIOENCODING": "cp1252",  # what a pipe or file gets on Windows
     }
