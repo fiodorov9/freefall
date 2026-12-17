@@ -53,7 +53,15 @@ def test_msi_restores_rustflags(tmp_path, original, outcome):
     exit 1
     """
     subprocess.run(
-        [shutil.which("pwsh") or "powershell.exe", "-NoProfile", "-NonInteractive", "-Command", command],
+        [
+            shutil.which("pwsh") or "powershell.exe",
+            "-NoProfile",
+            "-NonInteractive",
+            "-ExecutionPolicy",
+            "Bypass",
+            "-Command",
+            command,
+        ],
         cwd=tmp_path,
         env=env,
         timeout=30,
