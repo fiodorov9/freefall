@@ -9,7 +9,13 @@
 > **This fork is the Windows port.** Branch `windows-port` is upstream `main` plus the Windows pull requests not merged yet:
 > [#888](https://github.com/walidboulanouar/freefall/pull/888), [#891](https://github.com/walidboulanouar/freefall/pull/891),
 > [#893](https://github.com/walidboulanouar/freefall/pull/893), [#898](https://github.com/walidboulanouar/freefall/pull/898),
-> [#919](https://github.com/walidboulanouar/freefall/pull/919), [#930](https://github.com/walidboulanouar/freefall/pull/930)
+> [#1106](https://github.com/walidboulanouar/freefall/pull/1106),
+> [#1133](https://github.com/walidboulanouar/freefall/pull/1133), [#1144](https://github.com/walidboulanouar/freefall/pull/1144),
+> [#1151](https://github.com/walidboulanouar/freefall/pull/1151), [#1160](https://github.com/walidboulanouar/freefall/pull/1160),
+> [#1209](https://github.com/walidboulanouar/freefall/pull/1209), [#1439](https://github.com/walidboulanouar/freefall/pull/1439),
+> [#1476](https://github.com/walidboulanouar/freefall/pull/1476), [#1502](https://github.com/walidboulanouar/freefall/pull/1502),
+> [#1567](https://github.com/walidboulanouar/freefall/pull/1567),
+> [#930](https://github.com/walidboulanouar/freefall/pull/930)
 > (the Windows app `freefall-app`: tray, ask window, push to talk, Private mode, spoken replies, Guide drawing, Start menu entry).
 > Build and use it as in [clients/windows/README.md](clients/windows/README.md#the-app-freefall-app). Never yet tested here:
 > push to talk with a real microphone, Drive mode, displays scaled above 100%.
